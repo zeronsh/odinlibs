@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  OPM_VERSION: v0.2.0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libcurl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+      - name: Install opm
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/zeronsh/opm/$OPM_VERSION/install.sh" | OPM_INSTALL_DIR="$HOME/.local/bin" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Unit tests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          for package in bare http websocket; do
+            opm test "$package" -vet-unused
+          done
