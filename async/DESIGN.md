@@ -207,7 +207,8 @@ and its result is dropped.
 3. The scheduler: `run`, `go`, `await`, `yield`, `sleep`, cancellation, deadlines, structured lifetimes, stealing.
    (Done.)
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
-5. Sync primitives and channels.
+5. Sync primitives and channels. (`Mutex`, `Cond`, `Sema`, `Wait_Group`, `Event`, `Once` done; `RW_Mutex`, `Chan` and
+   `select` to come.)
 6. The blocking pool.
 7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
