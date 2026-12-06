@@ -1,9 +1,12 @@
 #+build linux
 package nbio_tests
 
+import "core:container/queue"
 import "core:net"
 import "core:sys/linux"
+import "core:sys/linux/uring"
 import "core:testing"
+import "core:time"
 import nbio ".."
 
 // A loop let go of leaves nothing of its own in the kernel: a listener whose accept was under way, and a UDP socket
@@ -63,3 +66,70 @@ loop_let_go_of_holds_no_port :: proc(t: ^testing.T) {
 
 @(private = "file")
 nothing :: proc(_: ^nbio.Operation) {}
+
+// What end_removed takes from the ring as it waits, that is not what it waits for, is kept for the next tick, and called
+// back there, not from within end_removed: here the completion of another listener's accept, made ready in the ring
+// before end_removed is called, so that it is among what it takes.
+@(test)
+end_removed_calls_back_at_the_next_tick :: proc(t: ^testing.T) {
+	if !testing.expect(t, nbio.acquire_thread_event_loop() == nil) {
+		return
+	}
+	defer nbio.release_thread_event_loop()
+	l := nbio.current_thread_event_loop()
+	other, oerr := nbio.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, oerr == nil) {
+		return
+	}
+	defer net.close(other)
+	other_at, _ := net.bound_endpoint(other)
+	listener, lerr := nbio.listen_tcp({net.IP4_Loopback, 0})
+	if !testing.expect(t, lerr == nil) {
+		return
+	}
+	at, _ := net.bound_endpoint(listener)
+
+	accepted: Taken_Accept
+	nbio.accept_poly(other, &accepted, proc(op: ^nbio.Operation, a: ^Taken_Accept) {
+		a.called = true
+		if op.accept.err == nil {
+			a.client = op.accept.client
+		}
+	})
+	accepting := nbio.accept(listener, nothing)
+	testing.expect(t, nbio.tick(0) == nil)
+	client, derr := nbio.dial_tcp_blocking(other_at)
+	if !testing.expect(t, derr == nil) {
+		return
+	}
+	defer net.close(client)
+	// Its completion in the ring: posted as this thread next enters the kernel, as by a sleep.
+	for start := time.tick_now(); uring.cq_ready(&l.ring) == 0 && time.tick_since(start) < 10 * time.Second; {
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, uring.cq_ready(&l.ring) > 0, "the accept's completion never came to the ring")
+
+	nbio.remove(accepting)
+	net.close(listener)
+	nbio.end_removed()
+	testing.expect(t, !accepted.called, "end_removed called back an accept it did not wait for")
+	testing.expect(t, queue.len(l.taken) > 0, "end_removed kept nothing of what it took")
+	s, e := net.listen_tcp(at)
+	testing.expectf(t, e == nil, "the port %d listened on is held still: %v", at.port, e)
+	if e == nil {
+		net.close(s)
+	}
+
+	testing.expect(t, nbio.tick(0) == nil)
+	testing.expect(t, accepted.called, "the accept end_removed took was not called back at the next tick")
+	testing.expect(t, queue.len(l.taken) == 0)
+	if accepted.client != {} {
+		net.close(accepted.client)
+	}
+}
+
+@(private = "file")
+Taken_Accept :: struct {
+	called: bool,
+	client: net.TCP_Socket,
+}

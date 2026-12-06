@@ -297,6 +297,32 @@ cancel :: proc(target: ^Operation) {
 }
 
 /*
+ODINLIBS: once it returns, the system holds nothing of any operation removed (or cancelled) on this thread's loop
+before it was called: so a socket whose operations were removed, and which was closed, before or after, is closed at
+once, its port another's to bind, though the loop goes on, and is shared, as by several servers on one thread.
+
+Nothing is called back, by this loop or any other: what completes meanwhile is called back at the loop's next tick, as
+it would have been. So it may be called while state other operations' callbacks use is half let go of.
+
+`remove` and `cancel` give the system what they ask at the loop's next tick, and until the system has done with an
+operation it may hold what the operation was given. Only Linux needs this: io_uring's operations hold a reference of
+their own to their files, which closing a handle does not end; on Linux it gives io_uring the cancels asked for, those
+held for want of room in the ring among them, and waits until each operation removed has completed. kqueue holds no
+file of an operation's, and on Windows a handle closed lets go of its socket, whatever is under way on it; there it
+does nothing. A file's sending is not waited for: it acts by copies of its own of the socket and the file, and stops
+at its next step, letting go of them.
+
+WARN: only from the thread of the event loop.
+*/
+end_removed :: proc() {
+	l := _tls_event_loop
+	if l == nil || l.refs == 0 {
+		return
+	}
+	_end_removed(l)
+}
+
+/*
 Creates a socket for use in `nbio` and relates it to the given event loop.
 
 Inputs:

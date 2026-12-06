@@ -1308,6 +1308,11 @@ _dial_tcp_blocking :: proc(endpoint: Endpoint) -> (socket: TCP_Socket, err: net.
 	return TCP_Socket(sock), nil
 }
 
+// ODINLIBS: nothing to wait for: a socket closed lets go of its port, whatever is under way on it, which completes on the
+// port later (see end_removed).
+@(private="package")
+_end_removed :: proc(_: ^Event_Loop) {}
+
 @(private="package")
 _remove :: proc(target: ^Operation) {
 	debug("remove", target.type)

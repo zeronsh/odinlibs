@@ -27,6 +27,11 @@ _Event_Loop :: struct {
 	// ZSP: whether operations are held in `unqueued` since the ring was last found full, and that was said: once a
 	// time, rather than for each operation, each time it was tried again.
 	held:      bool,
+	// ZSP: completions taken from the ring outside a tick, by end_removed, which calls nothing back: each is handled at
+	// the next tick, before any taken after it, as it would have been had it been taken then.
+	taken:     queue.Queue(linux.IO_Uring_CQE),
+	// ZSP: how many operations removed the kernel has still, their completions not yet taken: what end_removed waits for.
+	awaited:   int,
 }
 
 @(private="package")
@@ -41,6 +46,8 @@ MAX_RW :: mem.Gigabyte
 @(private="package")
 _Operation :: struct {
 	removal: ^Operation,
+	// Its entry in the ring. ZSP: nil once its completion is taken (took_cqe), so that, but for a link timeout's, an
+	// operation the kernel has, or is to be given, is one with an entry.
 	sqe:     ^linux.IO_Uring_SQE,
 	expires: linux.Time_Spec,
 }
@@ -172,6 +179,12 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 	}
 	defer if err != nil { queue.destroy(&l.completed) }
 
+	if perr := queue.init(&l.taken, allocator = alloc); perr != nil { // ZSP
+		err = .Allocation_Failed
+		return
+	}
+	defer if err != nil { queue.destroy(&l.taken) }
+
 	set_up_wake_up(l) or_return
 
 	return
@@ -223,6 +236,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 
 	queue.destroy(&l.unqueued)
 	queue.destroy(&l.completed)
+	queue.destroy(&l.taken)
 	uring.destroy(&l.ring)
 	return
 }
@@ -289,6 +303,76 @@ end_under_way :: proc(l: ^Event_Loop) {
 	}
 }
 
+// ZSP: a completion taken from the ring: its operation is the kernel's no longer, and nothing end_removed waits for.
+took_cqe :: proc(l: ^Event_Loop, cqe: linux.IO_Uring_CQE) {
+	op, is_timeout := unpack_operation(cqe.user_data)
+	if is_timeout {
+		return // a link timeout's, of the entry after its operation's, which has a completion of its own
+	}
+	if cqe.user_data & UNMADE_MASK == 0 && awaited(op) {
+		l.awaited -= 1 // removed as the kernel had it, as _remove counted it: the no-op made in place of one never was
+	}
+	op._impl.sqe = nil
+}
+
+// ZSP: whether end_removed waits for an operation, removed, whose entry is in the ring: see _remove.
+awaited :: proc(op: ^Operation) -> bool {
+	return op._impl.removal != nil && op._impl.sqe != nil && op.type != .Send_File && op.type != ._Remove
+}
+
+complete_cqe :: proc(cqe: linux.IO_Uring_CQE) {
+	assert(cqe.user_data != 0)
+	op, is_timeout := unpack_operation(cqe.user_data)
+	if is_timeout {
+		link_timeout_callback(op, cqe.res)
+	} else if cqe.user_data & UNMADE_MASK != 0 {
+		handle_completed(op, -i32(linux.Errno.ECANCELED)) // ZSP: the no-op in its place, as a removal that took
+	} else {
+		handle_completed(op, cqe.res)
+	}
+}
+
+// ZSP: see end_removed. The cancels remove asked for are given the kernel, those held for want of room among them, and
+// completions are taken, and kept for the next tick, until every operation removed while the kernel had it has had its
+// own. Nothing is called back: a completion's callback is called only at a tick, as ever, so a caller in the middle of
+// letting go of its own state (as host_destroy, beside other hosts on the loop) is never called into, nor another.
+//
+// A removed operation's completion is posted, and the reference it held to its file put, by the kernel within the call
+// that takes it (io_uring_enter, as it runs what the cancel left for this thread), before it returns: so a handle its
+// owner closed is closed once this returns, and one closed after is closed as it is. What was not removed is not waited
+// for, and holds its files still.
+@(private="package")
+_end_removed :: proc(l: ^Event_Loop) {
+	cqes: [128]linux.IO_Uring_CQE = ---
+	for l.awaited > 0 {
+		// The ring given the kernel, which takes every entry and so frees all its room; then the cancels held for want
+		// of it, as many as now fit, and those given it too. The rest, if any, at the next round.
+		_, _ = uring.submit(&l.ring, 0, nil)
+		for _ in 0 ..< queue.len(l.unqueued) {
+			op := queue.pop_front(&l.unqueued)
+			if op.type == ._Remove && op._remove.target != nil && ring_room(l) > 1 {
+				enqueue(op, uring.async_cancel(&l.ring, u64(uintptr(op._remove.target)), u64(uintptr(op))))
+				continue
+			}
+			pok, _ := queue.push_back(&l.unqueued, op)
+			ensure(pok, "unqueued queue allocation failure")
+		}
+		_, _ = uring.submit(&l.ring, 0, nil)
+
+		n, err := uring.copy_cqes(&l.ring, cqes[:], 1)
+		if err == .EINTR {
+			continue
+		} else if err != nil {
+			return // nothing to take them by: the next tick will say so
+		}
+		for cqe in cqes[:n] {
+			took_cqe(l, cqe)
+			pok, _ := queue.push_back(&l.taken, cqe)
+			ensure(pok, "taken queue allocation failure")
+		}
+	}
+}
+
 @(private="package")
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	debug("tick")
@@ -325,7 +409,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			}
 		}
 
-		if pool.num_outstanding(&l.operation_pool) == 0 { return nil }
+		if pool.num_outstanding(&l.operation_pool) == 0 && queue.len(l.taken) == 0 { return nil }
 	}
 
 	// ZSP: what was held for want of room in the ring, given to the kernel before the wait, all of it: the ring is
@@ -338,7 +422,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	submit_timeout := timers_cap(l, timeout) // ODINLIBS: no longer than until the soonest timeout
 	// ZSP: nor once anything was called back above: its caller learns of what that did only once the tick returns
 	// (see compute_wait in impl_windows.odin). Upstream waited all the same.
-	if queue.len(l.completed) > 0 || n > 0 || fired {
+	// ZSP: nor while completions end_removed took wait to be handled (in _flush_completions, after the wait).
+	if queue.len(l.completed) > 0 || n > 0 || fired || queue.len(l.taken) > 0 {
 		submit_timeout = 0
 	}
 
@@ -358,11 +443,21 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 		wait := wait
 		cqes: [128]linux.IO_Uring_CQE = ---
 		for {
+			// ZSP: what end_removed took, first: it was in the ring before anything still there.
+			for queue.len(l.taken) > 0 {
+				complete_cqe(queue.pop_front(&l.taken))
+			}
+
 			completed, err := uring.copy_cqes(&l.ring, cqes[:], 1 if wait else 0)
 			if err == .EINTR {
 				continue
 			} else if err != nil {
 				return err
+			}
+			// ZSP: all of them taken before any is handled: a callback may call end_removed, which waits for what is
+			// removed and not yet taken, and must not wait for what is here.
+			for cqe in cqes[:completed] {
+				took_cqe(l, cqe)
 			}
 
 			_flush_unqueued(l)
@@ -372,15 +467,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			}
 
 			for cqe in cqes[:completed] {
-				assert(cqe.user_data != 0)
-				op, is_timeout := unpack_operation(cqe.user_data)
-				if is_timeout {
-					link_timeout_callback(op, cqe.res)
-				} else if cqe.user_data & UNMADE_MASK != 0 {
-					handle_completed(op, -i32(linux.Errno.ECANCELED)) // ZSP: the no-op in its place, as a removal that took
-				} else {
-					handle_completed(op, cqe.res)
-				}
+				complete_cqe(cqe)
 			}
 
 			if completed < len(cqes) { break }
@@ -621,6 +708,14 @@ _remove :: proc(target: ^Operation) {
 	op._remove.target = target
 
 	target._impl.removal = op
+	// ZSP: what end_removed waits for, if the kernel has it (took_cqe counts it off): not one held for want of room,
+	// which the kernel never had, nor one whose completion was taken already, by end_removed, and waits for the next
+	// tick (neither has an entry). Nor a file's sending, which acts by copies of its own of the socket and the file, and
+	// stops at its next step, which may be the kernel's splice into a socket that takes nothing more (its entry linked
+	// behind the splice from the file, which no cancel finds until it is begun): it lets go of its copies as it ends.
+	if awaited(target) {
+		target.l.awaited += 1
+	}
 
 	enqueue(op, uring.async_cancel(
 		&op.l.ring,
