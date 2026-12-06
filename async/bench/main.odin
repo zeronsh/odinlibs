@@ -98,6 +98,47 @@ main :: proc() {
 		report("chan one way, cap 1024", start, 10 * N)
 		async.chan_destroy(c)
 	}
+	// A hundred thousand tasks each asleep for 1 ms at once: a timer set and fired each, less the millisecond.
+	{
+		SLEEPERS :: 100_000
+		start := time.now()
+		async.run(proc() {
+			tasks := make([]async.Task(async.Nothing), SLEEPERS)
+			defer delete(tasks)
+			for &t in tasks {
+				t = async.go(proc() {async.sleep(time.Millisecond)})
+			}
+			for t in tasks {
+				async.await(t)
+			}
+		}, opts = {loops = 1})
+		fmt.printfln("%-32s %8.1f ns/op", "sleep 1 ms, 100k at once (1 loop)", f64(time.since(start) - time.Millisecond) / SLEEPERS)
+	}
+	// The round trip above with both ends under a deadline: each wait sets a timer, taken out again when it is woken.
+	{
+		@(static) dping, dpong: async.Chan(int)
+		dping, _ = async.chan_make(int)
+		dpong, _ = async.chan_make(int)
+		start := time.now()
+		async.run(proc() {
+			async.go(proc() {
+				async.timeout(time.Hour)
+				for {
+					v := async.chan_recv(dping) or_break
+					async.chan_send(dpong, v)
+				}
+			})
+			async.timeout(time.Hour)
+			for i in 0 ..< N {
+				async.chan_send(dping, i)
+				async.chan_recv(dpong)
+			}
+			async.chan_close(dping)
+		}, opts = {loops = 1})
+		report("chan round trip, deadline (1 loop)", start, N)
+		async.chan_destroy(dping)
+		async.chan_destroy(dpong)
+	}
 	// An uncontended mutex.
 	{
 		m: async.Mutex

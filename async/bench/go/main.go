@@ -109,6 +109,56 @@ func main() {
 		report("mutex lock+unlock, uncontended", start, 10*N)
 	}
 	{
+		const sleepers = 100_000
+		start := time.Now()
+		withProcs(1, func() {
+			var wg sync.WaitGroup
+			wg.Add(sleepers)
+			for i := 0; i < sleepers; i++ {
+				go func() {
+					time.Sleep(time.Millisecond)
+					wg.Done()
+				}()
+			}
+			wg.Wait()
+		})
+		fmt.Printf("%-32s %8.1f ns/op\n", "sleep 1 ms, 100k at once (1 loop)", float64((time.Since(start)-time.Millisecond).Nanoseconds())/sleepers)
+	}
+	{
+		// The channel round trip with both ends waiting under a deadline: a timer each wait, stopped when it is not
+		// needed, as a select on the channel and the timer.
+		ping, pong := make(chan int), make(chan int)
+		start := time.Now()
+		withProcs(1, func() {
+			go func() {
+				t := time.NewTimer(time.Hour)
+				for {
+					t.Reset(time.Hour)
+					select {
+					case v, ok := <-ping:
+						if !ok {
+							return
+						}
+						pong <- v
+					case <-t.C:
+						return
+					}
+				}
+			}()
+			t := time.NewTimer(time.Hour)
+			for i := 0; i < N; i++ {
+				ping <- i
+				t.Reset(time.Hour)
+				select {
+				case <-pong:
+				case <-t.C:
+				}
+			}
+			close(ping)
+		})
+		report("chan round trip, deadline (1 loop)", start, N)
+	}
+	{
 		const clients, per = 64, 5_000
 		ln, _ := net.Listen("tcp", "127.0.0.1:0")
 		go func() {
