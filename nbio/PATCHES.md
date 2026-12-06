@@ -130,14 +130,6 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours (#68):** in `handle_results`, a removed operation whose timer fires keeps it, for `cleanup` to delete and retire. What kqueue says later of a retired operation, in the same results, is ignored.
 - **Test:** `loop_timeouts_removed_and_made_as_others_fire` (`tests/timers_test.odin`). **Repro:** `nbio_removed_timer_fires_twice`.
 
-### A tick with nothing given kqueue, not waiting (odinlibs)
-- **Platform:** macOS, the BSDs.
-- **Symptom:** `tick`, with nothing under way, returns at once, whatever its timeout: a tick of 50 ms returned after 24 µs on an M4 Pro. A loop that waits only to be woken by `wake_up` spins through its ticks, a core's worth: each of odinlibs/async's loops did, while its tasks waited on one another, and under a test suite's worth of them the machine's cores went to spinning.
-- **Upstream:** `__tick` (impl_posix.odin) waits only while something is in `submitted`. `tick` says it "blocks for up-to timeout waiting for events if there is nothing to do", and on Linux and Windows it does.
-- **Status:** no issue.
-- **Ours (marked `ODINLIBS:`):** it waits whenever nothing was called back, for its time or a `wake_up`, as the other platforms do. `run` is unchanged: it ticks only while something is under way.
-- **Test:** `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`), which fails so on macOS without the change. **Repro:** none yet.
-
 ## nbio/, io_uring (Linux): impl_linux.odin
 
 ### What a removed operation got, left open
@@ -339,15 +331,6 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours (#57):** what cannot be tied is closed and refused, with `Association_Error.No_Event_Loop` (new) where the thread has no loop.
 - **Test:** `tests/loops_windows_test.odin`. **Repro:** `nbio_loopless_association`.
 
-### A wake_up given as the loop was about to sleep, lost; and a tick with nothing under way, not waiting (odinlibs)
-- **Platform:** Windows.
-- **Symptom:** a loop woken from another thread just before it slept slept on, until something else woke it: odinlibs/async's tests hung 6 runs in 10. And `tick`, with nothing under way, returned at once whatever its timeout (a tick of 50 ms returned after 100 ns), so a loop waiting only to be woken spun: a hung test's loops had used some 1150 s of CPU in five minutes.
-- **Upstream:** `_wake_up` (impl_windows.odin) queues its APC only to a loop already `.Sleeping`. nbio's own callers queue what they wake it for where the loop looks once it is `.Sleeping`, so they lose nothing; a caller with its own queue (odinlibs/async's inbox) lost its wake. `__tick` returned before its wait when the pool had nothing outstanding.
-- **Status:** no issue.
-- **Ours (marked `ODINLIBS:`):** every `wake_up` sets `wake_pending` first, sequentially consistent, and the loop takes it as it says it sleeps: either the loop sees it and does not wait, or the waker sees the loop `.Sleeping` and wakes it, as on Linux (eventfd) and macOS (EVFILT_USER), where a wake is kept until taken. A tick with nothing under way waits, for its time or a wake.
-- **Tests:** `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`), which fails so without the change; the hang, by `odinlibs/async`'s tests under load. **Repro:** none yet.
-- **Known since:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`tests/timers_test.odin`) failed 2 runs in 3 when the whole suite ran at once, its timeout some 20 ms late; alone it passed, 8 runs in 8. On 2026-12-06, with the other platforms' timeouts kept in a heap (nothing of Windows' changed), the whole suite passed 4 runs in 4 on WING-PC. Not otherwise looked into.
-
 ## nbio/, all platforms: nbio.odin and every impl
 
 ### No system error code with an operation
@@ -379,6 +362,67 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours:** a tick that has called anything back before its wait polls, without waiting, and returns: on Windows `ran` in `__tick`, given to `compute_wait`; on Linux and kqueue, `n`, what was called back as the tick began.
 - **Tests:** `loop_waits_not_once_it_has_called_back` (`tests/timers_test.odin`), failed 3 of 3 on WING-PC without the change, each time waiting all 10 s it was let, for a timeout of nothing and for one due as the tick began; it fails on Linux too, for the first. **Repro:** `nbio_tick_waits_after_calling_back`.
 
+### A tick with nothing under way, not waiting
+- **Platform:** macOS, the BSDs, Windows. Linux waits as it should.
+- **Symptom:** a tick of a loop with nothing under way returns at once, whatever timeout it is given. An app that embeds a zsp host with only local clients in its process (zsp's `client/`, `host/inproc.odin`: no listener, no UDP port, no link), and turns it, never sleeps.
+  - On home-laptop (M5 Max), a `host_turn` loop made some 86k turns a second, at 9–10% of a core, mostly in context switches. `host_turn(h, 100ms)` made no difference. Linux: 30 turns in 3 s.
+  - zspd always has a listener, and was not affected.
+  - Found in zsp's review of its #219 (its docs/backlog.md).
+- **Upstream:** `__tick` at `709b1cf`. kqueue waits only while something is submitted (`len(l.submitted) > 0`, impl_posix.odin:163), and otherwise polls. The wake-up event (`IDENT_WAKE_UP`) is always in kqueue but is not in `l.submitted`. Windows returns before the wait when `pool.num_outstanding == 0` (impl_windows.odin:198).
+- **Status:** no issue.
+- **Ours:** a tick with nothing under way waits as on Linux, where the eventfd's read is always in the ring:
+  - for the caller's timeout (on macOS by `IDENT_TICK`'s timer, on Windows by the loop's timer);
+  - or for a wake from another thread: `wake_up`'s `EVFILT_USER` on kqueue; on Windows `_wake_up`'s event (*A wake from another thread, late where every core is busy*, below), or an embedder's own APC. zsp's host's waker is `wake_up` on every platform (its `host/wake.odin`). Cross-thread `exec` wakes the loop the same way;
+  - with `NO_TIMEOUT`, for that wake alone. Linux does the same. `host_turn` passes `NO_TIMEOUT` when the host has nothing due, and `host_stop` wakes it.
+  - kqueue: `__tick` (impl_posix.odin:194–204) still polls when operations are retired (`_Event_Loop.retired`) and nothing is submitted. That call gives kqueue the changes queued before them, which frees them, and nothing else is to come. A tick that waited for a wake there would never end, where `for num_waiting() > 0 { tick() }` has to.
+  - Windows: `__tick` (impl_windows.odin:702–708) no longer returns before the wait. When nothing is under way and the tick does not wait, the timer is still cancelled, as before (:743–745). A wake sent before the loop sleeps is kept (*A wake sent before the loop sleeps, lost*, below): without that, this wait made such a wake's loss a wait for ever.
+  - A tick that has called back still does not wait (*A tick that has called something back, waiting all the same*).
+- **Tests:** `tests/timers_test.odin`, and zsp's `host/timers_test.odin`:
+  - `host_with_nothing_under_way_sleeps` (zsp's): an idle host turned for a second at 100 ms takes at most 20 turns and under 20 ms of the thread's CPU, and a `host_stop` from another thread ends a 2 s turn within 50 ms.
+  - `loop_with_nothing_under_way_waits`: ten 50 ms ticks of an empty loop are none early and on time at the median, against a control that waits as the loop does (a port, 50 ms at a time), using under 20 ms of CPU. A wake from another thread, a timeout asked for from another thread, and what a callback queued each end an empty `NO_TIMEOUT` tick on time.
+  - Its threads run above the machine's other work (`raise_for_timing`, `tests/timer_control_windows_test.odin`). Windows gives a thread woken by a timer's firing no boost, so where every core is busy it runs only once a quantum ends. On GitHub's windows-2025 runners, under the rest of the suite, the loop's 30 ms timeouts asked for from another thread were 50 to 66 ms late at the median (40 of each, three runs), and the control's 30 ms waits 58 to 62 ms. The loop's traces showed the wake reach it in 8 to 20 µs, its timer set within 40 µs for what was left, and its thread run only 57 and 137 ms after the timer was due. The system's, not the loop's: unraised, a single 30 ms timeout failed the 50 ms bound in 2 of 6 runs, and the ticks' medians against the control's in 1.
+  - zsp's `client/live` `pipes_say_all_a_turn_gives` no longer keeps a read under way to stop the loop spinning.
+  - `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`): a 50 ms tick of an empty loop waits 40 ms at least, and an empty `NO_TIMEOUT` tick is woken by a `wake_up` from another thread. It failed so on macOS (a 50 ms tick returned after 24 µs on an M4 Pro) and on Windows (after 100 ns). Each of odinlibs/async's loops waits so while its tasks all wait on one another: spinning, under a test suite's worth of them, the machine's cores went to it.
+- **Repro:** `nbio_idle_tick_spins`.
+
+### A wake sent before the loop sleeps, lost
+- **Platform:** Windows. Linux's eventfd and kqueue's `EVFILT_USER` keep a wake until the loop has it.
+- **Symptom:** a `wake_up` from another thread, sent while the loop is not asleep, is dropped.
+  - Another thread says something and wakes the loop just after the loop's thread looked for it, and before its tick sleeps. The tick then waits for whatever else comes. With nothing under way and `NO_TIMEOUT`, which waits since *A tick with nothing under way, not waiting*, it waits for ever.
+  - Found in zsp's review of `idle-wait`, and in odinlibs/async's tests, which hung 6 runs in 10 (its inbox is a queue of its own, which upstream's wake did not keep for). On WING-PC a wake sent before the tick was lost 3 of 3 times. A stress of say-then-wake lost 53, 31 and 32 of 20,000.
+  - Cross-thread `exec` was not affected: `__tick` drains its queue after storing `.Sleeping`. Nor was the host's waker, which then queued its APC whatever the state (it is `wake_up` now, zsp's `host/wake.odin`). In the product, only the resolver thread's bare wake was exposed, and `RESOLVE_LOOK` bounded it to 25 ms.
+- **Upstream:** `_wake_up` (impl_windows.odin:824) queues its APC only if the state is `.Sleeping`, and keeps nothing otherwise. `__tick` stores `.Sleeping` only as it goes to wait (:203).
+- **Status:** no issue.
+- **Ours:** every wake is kept in `_Event_Loop.woken`, whether or not the loop sleeps (`_wake_up`, impl_windows.odin:1440).
+  - `__tick` stores `.Sleeping` and then takes `woken` (:712–740). A wake found there means the tick does not wait. A wake sent after that store finds the loop sleeping and sets the loop's event, which ends the wait however soon it comes: the event keeps it until its packet is tied to the port (*A wake from another thread, late where every core is busy*, below). Both sides are sequentially consistent, so one of the two always happens.
+  - The tick takes `woken` again once it has looked at the port (:803–804). Every wake sent by then is had by this tick, which returns, and a later one is kept for the next tick.
+- **Tests:** `tests/timers_test.odin`:
+  - `loop_keeps_a_wake_sent_before_it_sleeps`: a wake sent, and its thread joined, before an idle `NO_TIMEOUT` tick ends that tick within 50 ms. Without the fix it took the guard's 100 ms.
+  - `loop_loses_no_wake_said_as_it_goes_to_sleep`: 20,000 rounds of say-then-wake against a loop that ticks until it sees what was said. A guard counts any round the loop sleeps on for 100 ms as a lost wake, and none may be.
+- **Repro:** `nbio_wake_before_sleep_lost`. It needs a read under way: stock returns at once with nothing under way.
+- **Known since (odinlibs, with the version of this fix zsp reverted):** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`tests/timers_test.odin`) failed 2 runs in 3 when the whole suite ran at once, its timeout some 20 ms late; alone it passed, 8 runs in 8. On 2026-12-06, with the other platforms' timeouts kept in a heap (nothing of Windows' changed), the whole suite passed 4 runs in 4 on WING-PC. Not otherwise looked into.
+
+### A wake from another thread, late where every core is busy
+- **Platform:** Windows, and Windows Server most: its quanta are long. Linux and macOS wake a thread at once.
+- **Symptom:** a loop woken from another thread, by `wake_up`, cross-thread `exec`, or the host's waker, runs only once a core comes free, where every core is busy with threads of its own priority. The wake is an APC queued to the loop's thread, and a thread so woken is given no priority boost. Neither is one woken by a packet posted to its port.
+  - On GitHub's windows-2025 runners (4 cores, `Win32PrioritySeparation` 2), with 8 threads spinning: an APC's wake took a median 41.6 ms, at worst 97.8 ms; a posted packet's 39.8 ms, at worst 107 ms; an event's, set and waited for, 15.9 µs, at worst 75 µs. Idle, each took some 20 µs.
+  - There, under the suite's own load, a `host_stop` from another thread ended an idle host's turn 50 to 83 ms late, and a wake reached an idle loop 57 ms late. The loop's traces showed the APC queued at once and delivered 50 ms later (`WAIT_IO_COMPLETION`): late, not lost. A stress of say-then-wake counted 6 and 648 of 20,000 rounds as lost, its guard taking a round the loop slept on for 100 ms as one.
+  - The host's waker woke the loop for each write the disk thread finished: `live.pipes_say_all_a_turn_gives` saw rows 175 and 331 ms late there.
+  - On WING-PC (Windows 11, 40 threads spinning), a loop waiting on its port: woken by a posted packet, 30.3 ms at the median; by an event whose wait completion packet is tied to the port, 9.2 µs, and 45 µs at worst. A timer's packet came as soon whether the port or the timer itself was waited on.
+  - Unseen before `idle-wait` on CI: an idle loop spun on Windows (*A tick with nothing under way, not waiting*), and so was always running when woken.
+- **Upstream:** `_wake_up` (impl_windows.odin:824–827) queues an APC to the loop's thread, which waits alertably in `GetQueuedCompletionStatusEx` (:228).
+- **Status:** no issue.
+- **Ours:** `_wake_up` sets an event of the loop's (`_Event_Loop.wake`, impl_windows.odin:78–103), and does no more, as before, than when the loop is `.Sleeping` (:1440).
+  - A wait completion packet, as the timer's, is tied to the event and the port before the loop waits (`wake_arm`, :318). The event being set puts it on the port, and the loop's thread, woken by the event, is boosted and runs at once. The tick takes it as the timer's (`wake_fired`), and ties it again before it next waits.
+  - The event keeps a wake: one sent before the packet is tied puts it on the port as it is tied. With `woken` (*A wake sent before the loop sleeps, lost*, above), a wake sent while the loop works ends its next wait at once, as an APC queued then did.
+  - A loop let go of ties it too, as it waits out what it has under way (`_destroy`, :492), so that another loop handing it a completion wakes it as before.
+  - zsp's host's waker, which queued an APC of its own (its `host/wake_windows.odin`), is `wake_up` on every platform (`host/wake.odin`): `woken` keeps a wake sent before the loop sleeps, which is what the host's APC was for.
+  - The wait stays alertable, for an embedder's APCs.
+  - Where the event or its packet cannot be made (`wake_init`), or the packet cannot be tied to them (`wake_arm`), the loop is woken as upstream's was, by an APC to its thread, from then on (`_Event_Loop.wake_by_apc`): late where every core is busy, but never lost. Once the loop has given up the packet, `wake_arm` looks at the event, and `_wake_up`, having set it, looks at `wake_by_apc` again, both sequentially consistent: either the loop finds the event set and does not wait, or the wake queues an APC.
+- **Tests:** `tests/timers_test.odin`'s, which failed on those runners under zsp's suite's own load: zsp's `host_with_nothing_under_way_sleeps` (a `host_stop` ends a 2 s turn within 50 ms), `loop_with_nothing_under_way_waits` (a wake from another thread ends an empty `NO_TIMEOUT` tick within 50 ms), `loop_loses_no_wake_said_as_it_goes_to_sleep` (no round slept on for 100 ms). On WING-PC, with 40 threads spinning, these and `loop_keeps_a_wake_sent_before_it_sleeps` passed in 38 and 59 s before, each wake late, and in 2.5 s after, 5 of 5.
+  - Those run their threads above the machine's other work (`raise_for_timing`), which hides a wake that waits for a core: none of them failed on WING-PC with the APC's wake back. CI's Windows job therefore also runs the repro against ours, alone, after the tests (`wake-under-load`, `.github/workflows/ci.yml`), as zsp's `./x test` does on Windows: twice as many threads as cores spin, and a median wake of 5 ms or more fails it.
+  - `tests/timers_windows_test.odin`'s `loop_woken_by_apcs_loses_no_wake`: a loop made with `nbio.wake_fallback`, woken by APCs, loses none of 2,000 wakes said as it goes to sleep.
+- **Repro:** `nbio_wake_late_under_load`: twice as many threads as cores spin while another thread wakes a loop 60 times. On WING-PC, stock's median wake took 34–43 ms, ours 8–11 µs.
 ### `constraint_bufs_to_max_rw` keeps the excess instead of trimming it
 - **Platform:** all.
 - **Symptom:** when scatter-gather buffers exceed `MAX_RW`, `last^ = last[:take]` trims the last slice down to the excess rather than removing the excess from its tail, and returns the original untrimmed `total`.
@@ -534,3 +578,10 @@ None of these changes upstream's behaviour, so none has a repro. Those marked `O
 - **Symptom:** the system is given a `timeval` rather than a `linger`.
 - **Status:** no issue.
 - **Ours:** nothing here sets `.Linger` outside Windows (`tests/upstream/odin_8644` sets it, and runs on Windows).
+
+### The compiler's temporary folder, after `odin test` or `odin run` fails, on Windows
+- **Platform:** Windows.
+- **Symptom:** when the program it ran exits with a code other than 0, the compiler leaves its own `odin-<pid>-<n>` in the temporary folder. zsp's `./x test` reports it as `temp-left`, after the failure it follows.
+- **Upstream:** src/main.cpp ends with `gb_exit(subprocess_res)`, which on Windows is `ExitProcess`. That skips the `atexit` handler (`build_temp_cleanup`, src/linker.cpp) that removes the folder. Elsewhere `gb_exit` is `exit`, which runs it. Seen in 709b1cf.
+- **Status:** no issue.
+- **Ours:** nothing. It follows only a test that failed, which is reported on its own. zsp's docs/backlog.md has it.
