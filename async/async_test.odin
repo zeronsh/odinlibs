@@ -267,3 +267,33 @@ yielding_does_not_starve_new_tasks :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect(t, started)
 }
+
+// A task started with go_root is the runtime's, not its starter's: the starter's deadline and cancellation do not
+// reach it, the starter ends before it, and `run` still waits for it; its handle is awaited as any other.
+@(test)
+go_root_outlives_its_starter :: proc(t: ^testing.T) {
+	@(static) slept_through, awaited: bool
+	@(static) starter_err: Error
+	slept_through, awaited, starter_err = false, false, nil
+	err := run(proc() {
+		handle_box := new(Task(Error))
+		defer free(handle_box)
+		starter := go(proc(box: ^Task(Error)) -> Error {
+			timeout(20 * time.Millisecond)
+			box^ = go_root(proc() -> Error {
+				err := sleep(100 * time.Millisecond) // past the starter's deadline, and its cancellation
+				slept_through = err == nil
+				return err
+			})
+			return sleep(time.Hour) // ends at its deadline
+		}, handle_box)
+		starter_err, _ = await(starter)
+		cancel(starter) // spent already; and a cancellation of the starter would not reach the other either
+		r, aerr := await(handle_box^)
+		awaited = aerr == nil && r == nil
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, starter_err, Error.Timeout)
+	testing.expect(t, slept_through, "the root task was cut short by its starter's deadline")
+	testing.expect(t, awaited, "the root task's handle could not be awaited")
+}

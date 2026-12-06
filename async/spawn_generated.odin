@@ -26,6 +26,14 @@ go_0_0 :: proc(p: proc(), loc := #caller_location) -> Task(Nothing) {
 	return {impl = t, generation = t.generation}
 }
 
+go_root_0_0 :: proc(p: proc(), loc := #caller_location) -> Task(Nothing) {
+	t := prepare_0_0(p)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_0_0 :: proc(p: proc(), opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p()
@@ -101,6 +109,14 @@ prepare_0_1 :: proc(p: proc() -> $R) -> ^Task_Impl {
 go_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> Task(R) {
 	t := prepare_0_1(p)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> Task(R) {
+	t := prepare_0_1(p)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -182,6 +198,14 @@ prepare_0_2 :: proc(p: proc() -> ($R1, $R2)) -> ^Task_Impl {
 go_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_0_2(p)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_0_2(p)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -270,6 +294,14 @@ go_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Task(Nothing) {
 	return {impl = t, generation = t.generation}
 }
 
+go_root_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_1_0(p, a1)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_1_0 :: proc(p: proc($A1), a1: A1, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1)
@@ -347,6 +379,14 @@ prepare_1_1 :: proc(p: proc($A1) -> $R, a1: A1) -> ^Task_Impl {
 go_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> Task(R) {
 	t := prepare_1_1(p, a1)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> Task(R) {
+	t := prepare_1_1(p, a1)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -430,6 +470,14 @@ prepare_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1) -> ^Task_Impl {
 go_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_1_2(p, a1)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_1_2(p, a1)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -520,6 +568,14 @@ go_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> Ta
 	return {impl = t, generation = t.generation}
 }
 
+go_root_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_2_0(p, a1, a2)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2)
@@ -599,6 +655,14 @@ prepare_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2) -> ^Task_Impl {
 go_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location) -> Task(R) {
 	t := prepare_2_1(p, a1, a2)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location) -> Task(R) {
+	t := prepare_2_1(p, a1, a2)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -684,6 +748,14 @@ prepare_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2) -> ^Task_Im
 go_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_2_2(p, a1, a2)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_2_2(p, a1, a2)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -776,6 +848,14 @@ go_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_lo
 	return {impl = t, generation = t.generation}
 }
 
+go_root_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_3_0(p, a1, a2, a3)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3)
@@ -857,6 +937,14 @@ prepare_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3) -> ^Ta
 go_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Task(R) {
 	t := prepare_3_1(p, a1, a2, a3)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Task(R) {
+	t := prepare_3_1(p, a1, a2, a3)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -944,6 +1032,14 @@ prepare_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3
 go_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_3_2(p, a1, a2, a3)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_3_2(p, a1, a2, a3)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1038,6 +1134,14 @@ go_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc 
 	return {impl = t, generation = t.generation}
 }
 
+go_root_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_4_0(p, a1, a2, a3, a4)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4)
@@ -1121,6 +1225,14 @@ prepare_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a
 go_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Task(R) {
 	t := prepare_4_1(p, a1, a2, a3, a4)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Task(R) {
+	t := prepare_4_1(p, a1, a2, a3, a4)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1210,6 +1322,14 @@ prepare_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a
 go_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_4_2(p, a1, a2, a3, a4)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_4_2(p, a1, a2, a3, a4)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1306,6 +1426,14 @@ go_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4,
 	return {impl = t, generation = t.generation}
 }
 
+go_root_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_5_0(p, a1, a2, a3, a4, a5)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4, a5)
@@ -1391,6 +1519,14 @@ prepare_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: 
 go_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Task(R) {
 	t := prepare_5_1(p, a1, a2, a3, a4, a5)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Task(R) {
+	t := prepare_5_1(p, a1, a2, a3, a4, a5)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1482,6 +1618,14 @@ prepare_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: 
 go_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Task(Pair(R1, R2)) {
 	t := prepare_5_2(p, a1, a2, a3, a4, a5)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_5_2(p, a1, a2, a3, a4, a5)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1580,6 +1724,14 @@ go_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4
 	return {impl = t, generation = t.generation}
 }
 
+go_root_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> Task(Nothing) {
+	t := prepare_6_0(p, a1, a2, a3, a4, a5, a6)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4, a5, a6)
@@ -1667,6 +1819,14 @@ prepare_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2,
 go_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> Task(R) {
 	t := prepare_6_1(p, a1, a2, a3, a4, a5, a6)
 	if t == nil || !spawn(t, loc) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
+go_root_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> Task(R) {
+	t := prepare_6_1(p, a1, a2, a3, a4, a5, a6)
+	if t == nil || !spawn(t, loc, at_root = true) {
 		return {}
 	}
 	return {impl = t, generation = t.generation}
@@ -1765,6 +1925,14 @@ go_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: 
 	return {impl = t, generation = t.generation}
 }
 
+go_root_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> Task(Pair(R1, R2)) {
+	t := prepare_6_2(p, a1, a2, a3, a4, a5, a6)
+	if t == nil || !spawn(t, loc, at_root = true) {
+		return {}
+	}
+	return {impl = t, generation = t.generation}
+}
+
 run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2, a3, a4, a5, a6)
@@ -1856,6 +2024,34 @@ go :: proc{
 }
 
 
+// Starts `p(args..)` as a task of the runtime's root, not of the caller: neither the caller's deadline nor its
+// cancellation reaches it, and the caller may end before it; `run` waits for it. For work that outlives what started
+// it. Its handle is as `go`'s: await it, cancel it, or detach it to have it freed when it ends.
+go_root :: proc{
+	go_root_0_0,
+	go_root_0_1,
+	go_root_0_2,
+	go_root_1_0,
+	go_root_1_1,
+	go_root_1_2,
+	go_root_2_0,
+	go_root_2_1,
+	go_root_2_2,
+	go_root_3_0,
+	go_root_3_1,
+	go_root_3_2,
+	go_root_4_0,
+	go_root_4_1,
+	go_root_4_2,
+	go_root_5_0,
+	go_root_5_1,
+	go_root_5_2,
+	go_root_6_0,
+	go_root_6_1,
+	go_root_6_2,
+}
+
+
 // Runs `p(args..)` as the first task of a runtime of `opts.loops` threads (the caller's among them), and returns
 // its results once it and every task under it, detached ones included, have finished. Called from a task,
 // it calls `p` there and returns what it returns.
@@ -1888,9 +2084,8 @@ run :: proc{
 // C libraries that block and long CPU work, which would hold up every task on the loop. Off a task, calls `p` there.
 // Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end,
 // as a thread cannot be stopped safely, and its results are dropped. `p` runs once, always, even if left before it
-// started. `p` runs with the caller's
-// context but for its temp allocator; async calls in it block that thread. In a deterministic runtime it calls `p`
-// in place, on the task.
+// started. `p` runs with the caller's context but for its temp allocator; async calls in it block that thread. In a
+// deterministic runtime it calls `p` in place, on the task.
 blocking :: proc{
 	blocking_0_0,
 	blocking_0_1,

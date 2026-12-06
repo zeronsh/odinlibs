@@ -88,15 +88,18 @@ The whole surface:
 | `go(p, args..) -> Task(R)` | start `p(args..)` as a child of the current task |
 | `await(t) -> (R, Error)` | wait for a task and take its result |
 | `cancel(t)` | cancel a task and its children |
-| `detach(t)` | let a task outlive its parent (it becomes a child of the runtime) |
+| `go_root(p, args..) -> Task(R)` | start `p(args..)` as a child of the runtime, free of the caller's deadline and cancellation: work that outlives what started it |
+| `detach(t)` | let a task outlive its parent (it becomes a child of the runtime); its results are dropped and it is freed when it ends |
 | `yield()`, `sleep(d)`, `sleep_until(t)` | |
 | `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope; off a task, the thread's, which every call here that blocks the thread honours |
 | `shield()` | no cancellation until the end of the enclosing scope (for cleanup) |
 | `cancelled() -> bool`, `check() -> Error` | for long CPU loops |
+| `deadline_begin(t)`, `deadline_end(s)` | a deadline over a span that is not one scope |
+| `caller_id() -> uintptr` | the caller's task (or thread, off a task), to tell tasks apart where a thread id would not |
 | `now() -> time.Time` | the time: the virtual clock in a deterministic runtime |
 | `blocking(p, args..) -> (R, Error)` | run `p` on the blocking pool (C libraries that block, CPU work) |
 | I/O | every nbio operation as a call that suspends: `accept`, `dial`, `recv`, `send`, `read`, `write`, `open`, `stat`, `close`, `poll`, `sendfile`, `read_entire_file` |
-| sync | `Mutex`, `RW_Mutex`, `Cond`, `Sema`, `Wait_Group`, `Once`, `Event`, `Chan(T)` with `select` |
+| sync | `Mutex`, `RW_Mutex`, `Recursive_Mutex` (held by the task), `Cond`, `Sema`, `Wait_Group`, `Once`, `Event`, `Chan(T)` with `select` |
 
 `timeout`, `deadline` and `shield` use `@(deferred_out)`, so the scope ends them: nothing to pair by hand.
 

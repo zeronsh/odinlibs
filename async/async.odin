@@ -149,11 +149,14 @@ caller_id :: proc() -> uintptr {
 	return uintptr(sync.current_thread_id()) << 1 | 1
 }
 
-// Starts a task under the current one; off a task, under the root of the runtime given, or of the latest `run`.
+// Starts a task under the current one; off a task, or `at_root`, under the root of the runtime: the current task's,
+// the one given, or that of the latest `run`.
 @(private)
-spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Runtime = nil) -> bool {
+spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Runtime = nil, at_root := false) -> bool {
 	parent := current_task()
-	if parent == nil {
+	if parent != nil && at_root {
+		parent = &parent.rt.root
+	} else if parent == nil {
 		root_of := in_runtime
 		if root_of == nil {
 			root_of = sync.atomic_load(&latest_runtime)
