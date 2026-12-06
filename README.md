@@ -7,6 +7,7 @@ General-purpose [Odin](https://odin-lang.org) packages: building blocks with no 
 | `odinlibs/http` | an HTTP/1.1 server with streaming responses and server-sent events, and a client on libcurl |
 | `odinlibs/websocket` | a websocket client (RFC 6455) over libcurl's connect-only mode |
 | `odinlibs/bare` | a [BARE](https://baremessages.org) codec driven by Odin's type info |
+| `odinlibs/nbio` | the event loop (io_uring, kqueue, IOCP): Odin's `core:nbio` with zsp's fixes, listed in `nbio/PATCHES.md` |
 
 `http` and `websocket` link libcurl (`libcurl4-openssl-dev` on Debian and Ubuntu; macOS ships it).
 

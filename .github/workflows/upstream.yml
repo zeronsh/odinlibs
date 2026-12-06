@@ -1,0 +1,62 @@
+name: upstream
+# Each night, each of tests/upstream, a repro of what upstream's core:nbio gets wrong that nbio/ fixes
+# (nbio/PATCHES.md), on the platforms it means something on: against stock with the release odin.toml pins (the
+# control: it must still say BROKEN, else the repro shows nothing any more), against ours (it must say FIXED, else our
+# fix is broken), and against stock with the newest nightly (information only: "FIXED UPSTREAM" says what we may
+# simplify when the pin next moves). What each said is in the run's summary. nbio/UPSTREAM.md has the rest.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/upstream.yml"
+      - "tests/upstream/**"
+      - "nbio/**"
+jobs:
+  repros:
+    name: "repros, ${{ matrix.os }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - id: odin
+        run: |
+          release=$(sed -n '/^\[toolchain\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' odin.toml)
+          [ -n "$release" ] || { echo "no [toolchain] version in odin.toml"; exit 1; }
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - uses: laytan/setup-odin@v2
+        with:
+          release: ${{ steps.odin.outputs.release }}
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+      - name: repros
+        run: |
+          latest=$(tests/upstream/nightly.sh ~/odin-nightly)
+          case "$RUNNER_OS" in
+            Linux) here=linux ;;
+            macOS) here=darwin ;;
+            Windows) here=windows ;;
+          esac
+          echo "### Repros on $RUNNER_OS" >>"$GITHUB_STEP_SUMMARY"
+          failed=
+          for d in $(ls tests/upstream); do
+            [ -f "tests/upstream/$d/main.odin" ] || continue
+            grep -Eq "^// Platform:(.*[ ,])? *$here *(,|$)" "tests/upstream/$d/main.odin" || continue
+            echo "::group::$d"
+            tests/upstream/run.sh "$d" pinned || failed="$failed $d:pinned"
+            tests/upstream/run.sh "$d" ours || failed="$failed $d:ours"
+            ODIN="$latest" tests/upstream/run.sh "$d" latest
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "failed:$failed"
+            exit 1
+          fi

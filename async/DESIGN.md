@@ -1,0 +1,192 @@
+# async: design
+
+Status: design, being built on branch `async`.
+
+`odinlibs/async` runs ordinary Odin procedures as tasks that suspend instead of blocking: on I/O, timers, other
+tasks, locks and channels. Thousands of them share a few threads. It is built on `odinlibs/nbio`, the event loop
+zsp runs on, moved here so both share one copy.
+
+## Goals, in order
+
+1. **Correct under cancellation.** A cancelled or timed-out task stops at its next suspension, and when the call it
+   was in returns, nothing (kernel, loop or other thread) still holds its buffers or its stack.
+2. **Not invasive.** No function colouring: the same calls work inside a task and on a plain thread, where they
+   block. A library written against `async` (HTTP, WebSocket, Rivet) also works in a program that never starts the
+   runtime. Task code is straight-line Odin with `context`, `defer` and `or_return` as usual.
+3. **Fast.** A switch is a few nanoseconds (measured 7.3 ns on an EPYC VM, 5.9 ns on an M4 Pro), a spawn and await
+   well under a microsecond with pooled stacks, I/O through io_uring, kqueue and IOCP with no extra copies or
+   allocations on the hot path, and no cross-core traffic unless work actually crosses cores.
+4. **Robust.** No leaked tasks (structured concurrency), stack overflow caught and named, deadlocks reported, every
+   platform tested, and a deterministic mode for tests.
+
+## The API, by example
+
+```odin
+import "pkg:github.com/zeronsh/odinlibs/async"
+
+main :: proc() {
+	async.run(serve) // returns when serve and every task under it have finished
+}
+
+serve :: proc() {
+	listener, err := async.listen_tcp({net.IP4_Any, 8080})
+	if err != nil { return }
+	for {
+		client := async.accept(listener) or_break
+		async.go(handle, client) // a child of serve; serve's return waits for it
+	}
+}
+
+handle :: proc(client: net.TCP_Socket) {
+	defer async.close(client)
+	async.timeout(30 * time.Second) // until the end of this scope, every suspension times out by then
+	buf: [4096]byte
+	for {
+		n := async.recv(client, buf[:]) or_break
+		if n == 0 { break }
+		async.send(client, buf[:n]) or_break
+	}
+}
+```
+
+Fetching two things at once and taking both:
+
+```odin
+a := async.go(fetch, "https://a.example")
+b := async.go(fetch, "https://b.example")
+body_a, err_a := async.await(a)
+body_b, err_b := async.await(b)
+```
+
+The whole surface:
+
+| | |
+|---|---|
+| `run(p, args..)` | start the runtime, run `p` as the root task, return when every task has finished |
+| `go(p, args..) -> Task(R)` | start `p(args..)` as a child of the current task |
+| `await(t) -> (R, Error)` | wait for a task and take its result |
+| `cancel(t)` | cancel a task and its children |
+| `detach(t)` | let a task outlive its parent (it becomes a child of the runtime) |
+| `yield()`, `sleep(d)`, `sleep_until(t)` | |
+| `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope |
+| `shield()` | no cancellation until the end of the enclosing scope (for cleanup) |
+| `cancelled() -> bool`, `check() -> Error` | for long CPU loops |
+| `blocking(p, args..) -> R` | run `p` on the blocking pool (C libraries that block, CPU work) |
+| I/O | every nbio operation as a call that suspends: `accept`, `dial`, `recv`, `send`, `read`, `write`, `open`, `stat`, `close`, `poll`, `sendfile`, `read_entire_file` |
+| sync | `Mutex`, `RW_Mutex`, `Cond`, `Sema`, `Wait_Group`, `Once`, `Event`, `Chan(T)` with `select` |
+
+`timeout`, `deadline` and `shield` use `@(deferred_out)`, so the scope ends them: nothing to pair by hand.
+
+## Tasks
+
+A task is a fiber: its own stack, a saved stack pointer, its `context`, and a little bookkeeping. `go` copies the
+procedure and its arguments into the task, as `thread.create_and_start_with_poly_data` does, so there are no
+closures to manage.
+
+**Structured.** Every task has a parent. A task's procedure may return while children still run, but the task
+finishes only when they have: `await` on it waits for the whole subtree, and `run` returns only when the tree is
+empty. Cancelling a task cancels its subtree. A child that is never awaited is reaped when its parent finishes, so
+no task outlives its parent unless it is `detach`ed. This rules out leaked and orphaned tasks by construction.
+
+**Handles.** `Task(R)` is a small value: an index and a generation. Awaiting twice, or awaiting a reaped task, is
+caught by the generation and is an error, not a use after free.
+
+**Results.** `p` may return nothing, one value, or two (a value and an error); `await` returns them, plus the
+task's own `Error` (`.Cancelled`, `.Timeout`, `.Panicked`) when it ended without a result.
+
+**`context`.** A task starts with the spawner's `context`. Its `temp_allocator` is its own (an arena made on first
+use and freed when the task ends): tasks interleave on one thread, and one task's `free_all` must not free
+another's temporaries.
+
+## Fibers
+
+Each switch is one inline `asm` template, checked by Odin's assembler: it pushes the frame pointer, `call`s a local
+label that saves the stack pointer and loads the target's, and `ret`s into the target. Every other register is
+declared clobbered, so the compiler saves only what is live across the switch, which is usually little, and no
+fixed set of registers is saved on every switch.
+
+- amd64 System V (Linux, macOS, the BSDs) and arm64 AAPCS (Linux, macOS): the template above. On arm64, `x18`
+  (Apple's platform register) is never touched.
+- Windows: the Fiber API (`CreateFiberEx`, `SwitchToFiber`), which keeps the TEB's stack bounds, SEH and stack
+  probes right. It is a few nanoseconds slower and is the only correct choice there.
+
+**Stacks** are reserved, not committed: 1 MiB of address space by default, with a guard page below, and the OS
+commits pages as they are touched, so an idle task costs a page or two of memory. Freed stacks go to a per-loop
+pool. Above a high-water mark, pooled stacks are given back to the OS with `madvise(MADV_FREE)` (Linux, macOS) or
+`VirtualFree(MEM_DECOMMIT)`. A `SIGSEGV`/`SIGBUS` handler on an alternate signal stack (a vectored handler on
+Windows) recognises a fault in a guard page and dies with "task stack overflow" and the task's name and stack size,
+not a bare segfault.
+
+## Scheduling
+
+One event loop per thread, `cores` threads by default (`run` takes options). Each loop owns an nbio event loop, a
+run queue and an MPSC inbox for wakes from other threads.
+
+**A started task never moves.** It runs on the loop it started on until it ends. Its in-flight nbio operations
+belong to that loop, thread-locals stay valid, and nothing about a running task is shared across cores. The hot
+path (switch, wake, I/O) touches only the loop's own memory.
+
+**Unstarted tasks are stolen.** `go` puts the new task on the current loop's queue of unstarted tasks (a Chase-Lev
+deque). An idle loop steals from the others before sleeping. A task has no stack and no state until it starts, so
+moving one costs nothing, and work spreads at spawn time across cores.
+
+**A tick** runs the ready tasks (at most a batch, so I/O is never starved), then ticks nbio: without waiting if
+tasks are ready, otherwise until the next timer or a wake. A wake from another thread is pushed onto the target's
+inbox, and only if that loop is asleep is it woken with a syscall (`eventfd`, `EVFILT_USER`,
+`PostQueuedCompletionStatus`), so a busy loop takes cross-thread wakes for the cost of an atomic.
+
+**Deadlock.** When every loop is idle, no I/O or timer is pending and tasks are still waiting, they can never wake:
+`run` reports which tasks wait on what, and returns `.Deadlock`, instead of hanging.
+
+## I/O and cancellation
+
+Each I/O call preps the nbio operation on the current loop, with the task's deadline as its `expires`, and
+suspends. The callback stores the result and makes the task ready.
+
+**Cancellation waits for the kernel.** A cancelled task cannot return from `recv` while the kernel may still write
+into its buffer (io_uring's cancel is asynchronous), nor while IOCP still owns its `OVERLAPPED`. So async adds
+`nbio.cancel(op)` to nbio: unlike `remove`, which is silent, `cancel` asks the platform to stop the operation and
+still calls back, once, when the platform is finished with it, with `.Canceled` or with its real result if it
+completed first. The task wakes only then. With an operation in flight, cancellation costs one more completion,
+never a use after free.
+
+**Off a task.** On a plain thread, the same call runs the operation on that thread's own nbio loop and ticks it
+until done: blocking I/O with the same code path, timeouts included.
+
+## Synchronisation
+
+`Mutex`, `Cond`, `Sema` and the rest park the task (or the thread, off a task) in an intrusive wait list. They work
+across loops: a wake to another loop goes through its inbox. Waiting honours cancellation and deadlines, except for
+`Mutex` (a lock is never abandoned halfway; hold times are short by contract). `Chan(T)` is bounded or unbounded,
+closable, and `select` waits on several sends and receives, and an optional deadline.
+
+## Blocking work
+
+`blocking(p, args..)` runs `p` on a pool of plain threads (grown on demand, shrunk when idle) and suspends the task
+until it returns. It is for C libraries that block (curl's easy interface, SQLite) and long CPU work. A cancelled
+task stops waiting for it at once, but the thread runs `p` to its end, because a thread cannot be stopped safely,
+and its result is dropped.
+
+## Testing
+
+- Unit tests per piece: switches (all registers that must survive do), stacks and the overflow handler,
+  cancellation at each kind of suspension, structured lifetimes, every sync primitive, cross-loop wakes.
+- Stress: millions of tasks, random cancellation, random deadlines, cross-loop ping-pong, and the loop's own
+  invariants checked after every tick in debug builds.
+- Deterministic mode: `run` with a seed and one loop runs ready tasks in a seeded random order with a virtual clock,
+  so a failing interleaving can be replayed exactly.
+- CI on Linux (amd64, arm64), macOS (arm64) and Windows (amd64), with `-sanitize:address` where the platform has it.
+- Benchmarks against Go and Tokio for spawn, switch, channel ping-pong and an echo server.
+
+## Order of work
+
+1. `nbio` into odinlibs, unchanged, with its tests, PATCHES.md and the upstream repros. zsp then imports it from
+   here, in a pull request of its own.
+2. Fibers and stacks on every platform, with tests and the switch benchmark.
+3. The scheduler: `run`, `go`, `await`, `yield`, `sleep`, cancellation, deadlines, structured lifetimes, stealing.
+4. `nbio.cancel`, then I/O calls on every operation, on and off tasks.
+5. Sync primitives and channels.
+6. The blocking pool.
+7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.
+8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
+   started this).

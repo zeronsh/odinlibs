@@ -32,6 +32,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          for package in bare http websocket; do
+          for package in bare http websocket nbio nbio/tests; do
             opm test "$package" -vet-unused
+          done
+
+  windows:
+    # opm's installer is for Linux and macOS; the packages tested here need nothing but the compiler.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - id: odin
+        run: echo "release=$(sed -n '/^\[toolchain\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' odin.toml)" >> "$GITHUB_OUTPUT"
+      - uses: laytan/setup-odin@v2
+        with:
+          release: ${{ steps.odin.outputs.release }}
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+      - name: Unit tests
+        run: |
+          for package in bare nbio nbio/tests; do
+            odin test "$package" -vet-unused
           done
