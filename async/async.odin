@@ -1,0 +1,256 @@
+package async
+
+import "base:runtime"
+import "core:os"
+import "core:sync"
+import "core:thread"
+
+// A task started by `go`: its procedure's results are `R`. A small value, copied freely; the task it names is
+// found by generation, so a handle kept past its task's end says .Gone, never reads another's.
+Task :: struct($R: typeid) {
+	impl:       ^Task_Impl,
+	generation: u32,
+}
+
+// The results of a task whose procedure returns none.
+Nothing :: struct {}
+
+// The results of a task whose procedure returns two.
+Pair :: struct($A, $B: typeid) {
+	first:  A,
+	second: B,
+}
+
+Options :: struct {
+	loops: int, // threads, the caller's among them; 0 for one per core
+}
+
+// Read by `run` when it starts.
+options: Options
+
+// Waits for a task to finish, and returns its results. If the waiting task is cancelled or its deadline passes
+// first, returns why, and the handle stays good for another await. A handle is good for one await that gets results.
+await :: proc{
+	await_nothing,
+	await_pair,
+	await_value,
+}
+
+await_nothing :: proc(task: Task(Nothing)) -> Error {
+	t := await_begin(task.impl, task.generation) or_return
+	err := t.err
+	task_release(t)
+	return err
+}
+
+await_value :: proc(task: Task($R)) -> (result: R, err: Error) {
+	t := await_begin(task.impl, task.generation) or_return
+	result = (^R)(t.payload)^
+	err = t.err
+	task_release(t)
+	return
+}
+
+await_pair :: proc(task: Task(Pair($A, $B))) -> (first: A, second: B, err: Error) {
+	t := await_begin(task.impl, task.generation) or_return
+	pair := (^Pair(A, B))(t.payload)^
+	err = t.err
+	task_release(t)
+	return pair.first, pair.second, err
+}
+
+// Cancels a task and every task under it: each call of theirs that suspends ends with .Cancelled, now if it waits,
+// and from then on, but where shielded. A task finished already, or a handle gone, is left alone.
+cancel :: proc(task: Task($R)) {
+	t := task.impl
+	if t == nil {
+		return
+	}
+	sync.atomic_mutex_lock(&t.mutex)
+	live := t.generation == task.generation && sync.atomic_load(&t.state) != .Done && sync.atomic_load(&t.state) != .Free
+	sync.atomic_mutex_unlock(&t.mutex)
+	if live {
+		task_cancel(t, task.generation)
+	}
+}
+
+// Lets a task outlive its parent: its parent no longer waits for it, `run` still does. Its results are dropped when
+// it ends, and the handle is spent.
+detach :: proc(task: Task($R)) {
+	t := task.impl
+	if t == nil {
+		return
+	}
+	sync.atomic_mutex_lock(&t.mutex)
+	if t.generation != task.generation || t.claimed || t.detached {
+		sync.atomic_mutex_unlock(&t.mutex)
+		return
+	}
+	t.detached = true
+	if sync.atomic_load(&t.state) == .Done {
+		sync.atomic_mutex_unlock(&t.mutex)
+		task_release(t)
+		return
+	}
+	old := t.parent
+	root := &t.rt.root
+	moved := old != root
+	if moved {
+		t.parent = root
+		sync.atomic_add(&root.pending, 1)
+	}
+	sync.atomic_mutex_unlock(&t.mutex)
+	if moved {
+		task_unlink(old, t)
+		task_settle(old)
+	}
+}
+
+// Whether the caller is a task.
+in_task :: proc() -> bool {
+	return current_task() != nil
+}
+
+// Starts a task under the current one; off a task, under the root of the runtime given, or of the latest `run`.
+@(private)
+spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Runtime = nil) -> bool {
+	parent := current_task()
+	if parent == nil {
+		root_of := in_runtime
+		if root_of == nil {
+			root_of = sync.atomic_load(&latest_runtime)
+		}
+		if root_of == nil {
+			task_put(t)
+			return false
+		}
+		parent = &root_of.root
+	} else {
+		t.deadline = parent.deadline
+	}
+	t.ctx = context
+	t.name = loc.procedure
+	task_adopt(parent, t)
+	rt := parent.rt
+	if l := tl_loop; l != nil && l.rt == rt {
+		if !deque_push(&l.unstarted, &t.link) {
+			shared_put(rt, t)
+		}
+		loops_notify_one(rt, l)
+	} else {
+		shared_put(rt, t)
+		loops_notify_one(rt, nil)
+	}
+	return true
+}
+
+// Claims a task's results for the caller, waiting for it to finish if it has not. On .None the caller takes the
+// results and frees the task with task_release.
+@(private)
+await_begin :: proc(t: ^Task_Impl, generation: u32) -> (^Task_Impl, Error) {
+	if t == nil {
+		return nil, .Out_Of_Memory if in_task() || sync.atomic_load(&latest_runtime) != nil else .Not_Running
+	}
+	me := current_task()
+	sync.atomic_mutex_lock(&t.mutex)
+	if t.generation != generation || t.claimed || t.detached || t.awaiter != nil {
+		sync.atomic_mutex_unlock(&t.mutex)
+		return nil, .Gone
+	}
+	if sync.atomic_load(&t.state) == .Done {
+		t.claimed = true
+		sync.atomic_mutex_unlock(&t.mutex)
+		return t, nil
+	}
+	if me == nil {
+		sync.atomic_mutex_unlock(&t.mutex)
+		return nil, await_from_thread(t, generation)
+	}
+	t.awaiter = me
+	sync.atomic_mutex_unlock(&t.mutex)
+
+	reason := park(me)
+
+	sync.atomic_mutex_lock(&t.mutex)
+	if reason != nil && t.awaiter == me {
+		// Interrupted before it finished: it goes on, and the handle stays good.
+		t.awaiter = nil
+		sync.atomic_mutex_unlock(&t.mutex)
+		return nil, reason
+	}
+	// Finished: task_finish took the awaiter, and woke it, or would have.
+	t.claimed = true
+	sync.atomic_mutex_unlock(&t.mutex)
+	return t, nil
+}
+
+// Off a task, an await blocks the thread: by polling, which a thread outside the runtime waiting on a task is rare
+// enough to afford.
+@(private)
+await_from_thread :: proc(t: ^Task_Impl, generation: u32) -> Error {
+	for {
+		sync.atomic_mutex_lock(&t.mutex)
+		if t.generation != generation || t.claimed || t.detached {
+			sync.atomic_mutex_unlock(&t.mutex)
+			return .Gone
+		}
+		if sync.atomic_load(&t.state) == .Done {
+			t.claimed = true
+			sync.atomic_mutex_unlock(&t.mutex)
+			return .None
+		}
+		sync.atomic_mutex_unlock(&t.mutex)
+		thread.yield()
+	}
+}
+
+// Frees a task whose results have been taken.
+@(private)
+task_release :: proc(t: ^Task_Impl) {
+	task_unlink(t.parent, t)
+	task_put(t)
+}
+
+@(private)
+runtime_begin :: proc(rt: ^Runtime) -> Error {
+	if tl_loop != nil {
+		return .Not_Running // a loop's thread, outside any task: never user code
+	}
+	rt^ = {}
+	rt.root.state = .Running
+	rt.root.rt = rt
+	count := options.loops
+	if count <= 0 {
+		count = os.get_processor_core_count()
+	}
+	loops_start(rt, max(count, 1))
+	if !loop_enter(&rt.loops[0]) {
+		runtime_stop(rt)
+		runtime_end(rt)
+		return .Out_Of_Memory
+	}
+	sync.atomic_store(&latest_runtime, rt)
+	return nil
+}
+
+// Runs the first loop on the caller's thread until every task has finished.
+@(private)
+runtime_drive :: proc(rt: ^Runtime) {
+	loop_run(&rt.loops[0])
+}
+
+@(private)
+runtime_end :: proc(rt: ^Runtime) {
+	sync.atomic_compare_exchange_strong(&latest_runtime, rt, nil)
+	for &l in rt.loops[1:] {
+		if l.thread != nil {
+			thread.join(l.thread)
+			thread.destroy(l.thread)
+		}
+	}
+	if tl_loop == &rt.loops[0] {
+		loop_leave(&rt.loops[0])
+	}
+	delete(rt.loops, runtime.heap_allocator())
+	rt.loops = nil
+}

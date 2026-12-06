@@ -1,0 +1,246 @@
+package async
+
+import "core:sync"
+import "core:testing"
+import "core:time"
+
+@(test)
+run_returns_what_its_task_returns :: proc(t: ^testing.T) {
+	doubled, err := run(proc(x: int) -> int {
+		return x * 2
+	}, 21)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, doubled, 42)
+}
+
+@(test)
+run_returns_a_pair :: proc(t: ^testing.T) {
+	q, r, err := run(proc(a, b: int) -> (int, int) {
+		return a / b, a % b
+	}, 17, 5)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, q, 3)
+	testing.expect_value(t, r, 2)
+}
+
+@(test)
+tasks_await_their_children :: proc(t: ^testing.T) {
+	total, err := run(proc() -> int {
+		children: [1000]Task(int)
+		for &c, i in children {
+			c = go(proc(i: int) -> int {
+				yield()
+				return i
+			}, i)
+		}
+		sum := 0
+		for c in children {
+			v, err := await(c)
+			assert(err == nil)
+			sum += v
+		}
+		return sum
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, total, 999 * 1000 / 2)
+}
+
+@(test)
+a_parent_is_done_only_once_its_children_are :: proc(t: ^testing.T) {
+	@(static) finished: bool
+	sync.atomic_store(&finished, false)
+	err := run(proc() {
+		// Not awaited: run still waits for it, as its parent does.
+		go(proc() {
+			sleep(30 * time.Millisecond)
+			sync.atomic_store(&finished, true)
+		})
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, sync.atomic_load(&finished), "the child had finished")
+}
+
+@(test)
+sleeps_overlap :: proc(t: ^testing.T) {
+	start := time.tick_now()
+	err := run(proc() {
+		for _ in 0 ..< 1000 {
+			go(proc() {
+				err := sleep(50 * time.Millisecond)
+				assert(err == nil)
+			})
+		}
+	})
+	elapsed := time.tick_since(start)
+	testing.expect_value(t, err, Error.None)
+	testing.expectf(t, elapsed < 1 * time.Second, "a thousand sleeps of 50 ms took %v", elapsed)
+}
+
+@(test)
+cancel_ends_a_sleep :: proc(t: ^testing.T) {
+	start := time.tick_now()
+	slept, err := run(proc() -> Error {
+		sleeper := go(proc() -> Error {
+			return sleep(10 * time.Second)
+		})
+		sleep(20 * time.Millisecond)
+		cancel(sleeper)
+		slept, err := await(sleeper)
+		assert(err == nil)
+		return slept
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, slept, Error.Cancelled)
+	testing.expect(t, time.tick_since(start) < 2 * time.Second)
+}
+
+@(test)
+cancel_reaches_grandchildren :: proc(t: ^testing.T) {
+	slept, err := run(proc() -> Error {
+		middle := go(proc() -> Error {
+			inner := go(proc() -> Error {
+				return sleep(10 * time.Second)
+			})
+			slept, err := await(inner)
+			if err != nil {
+				return err
+			}
+			return slept
+		})
+		sleep(20 * time.Millisecond)
+		cancel(middle)
+		slept, _ := await(middle)
+		return slept
+	})
+	testing.expect_value(t, err, Error.None)
+	// The middle task's await is cancelled, or the inner sleep is and the middle returns that: either way, cancelled.
+	testing.expect_value(t, slept, Error.Cancelled)
+}
+
+@(test)
+timeout_ends_what_suspends :: proc(t: ^testing.T) {
+	slept, err := run(proc() -> Error {
+		timeout(30 * time.Millisecond)
+		return sleep(10 * time.Second)
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, slept, Error.Timeout)
+}
+
+@(test)
+timeout_lasts_only_its_scope :: proc(t: ^testing.T) {
+	slept, err := run(proc() -> Error {
+		{
+			timeout(10 * time.Millisecond)
+		}
+		return sleep(30 * time.Millisecond)
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, slept, Error.None)
+}
+
+@(test)
+children_inherit_the_deadline :: proc(t: ^testing.T) {
+	start := time.tick_now()
+	slept, err := run(proc() -> Error {
+		timeout(30 * time.Millisecond)
+		child := go(proc() -> Error {
+			return sleep(10 * time.Second)
+		})
+		// Shielded, the await outlasts the deadline, to see the child end by it.
+		shield()
+		slept, _ := await(child)
+		return slept
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, slept, Error.Timeout)
+	testing.expect(t, time.tick_since(start) < 2 * time.Second)
+}
+
+@(test)
+shield_holds_off_cancellation :: proc(t: ^testing.T) {
+	slept, err := run(proc() -> Error {
+		child := go(proc() -> Error {
+			shield()
+			return sleep(40 * time.Millisecond)
+		})
+		sleep(5 * time.Millisecond)
+		cancel(child)
+		slept, _ := await(child)
+		return slept
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, slept, Error.None)
+}
+
+@(test)
+detached_tasks_outlive_their_parent :: proc(t: ^testing.T) {
+	@(static) order: [2]int
+	@(static) next: int
+	sync.atomic_store(&next, 0)
+	err := run(proc() {
+		parent := go(proc() {
+			detach(go(proc() {
+				sleep(30 * time.Millisecond)
+				order[sync.atomic_add(&next, 1)] = 2
+			}))
+		})
+		await(parent)
+		order[sync.atomic_add(&next, 1)] = 1
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, order, [2]int{1, 2})
+}
+
+@(test)
+a_handle_is_good_for_one_await :: proc(t: ^testing.T) {
+	second, err := run(proc() -> Error {
+		child := go(proc() -> int {
+			return 1
+		})
+		_, first := await(child)
+		assert(first == nil)
+		_, second := await(child)
+		return second
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, second, Error.Gone)
+}
+
+@(test)
+run_inside_a_task_calls_through :: proc(t: ^testing.T) {
+	inner, err := run(proc() -> int {
+		v, _ := run(proc() -> int {
+			return 7
+		})
+		return v
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, inner, 7)
+}
+
+@(test)
+loops_share_the_work :: proc(t: ^testing.T) {
+	@(static) seen: [16]int
+	seen = {}
+	options.loops = 4
+	defer options.loops = 0
+	err := run(proc() {
+		for _ in 0 ..< 4000 {
+			go(proc() {
+				sleep(time.Millisecond)
+				sync.atomic_add(&seen[tl_loop.index], 1)
+			})
+		}
+	})
+	testing.expect_value(t, err, Error.None)
+	total, used := 0, 0
+	for n in seen {
+		total += n
+		if n > 0 {
+			used += 1
+		}
+	}
+	testing.expect_value(t, total, 4000)
+	testing.expectf(t, used > 1, "the work ran on %d loops of 4", used)
+}
