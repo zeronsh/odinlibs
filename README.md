@@ -10,7 +10,9 @@ General-purpose [Odin](https://odin-lang.org) packages: building blocks with no 
 | `odinlibs/bare` | a [BARE](https://baremessages.org) codec driven by Odin's type info |
 | `odinlibs/nbio` | the event loop (io_uring, kqueue, IOCP): Odin's `core:nbio` with zsp's fixes, listed in `nbio/PATCHES.md` |
 
-`http` and `websocket` link libcurl (`libcurl4-openssl-dev` on Debian and Ubuntu; macOS ships it). Their calls work on an async task, where only the task waits and cancellation or `async.timeout` ends a wait at once, and on a plain thread, where they block it and honour the thread's `async.timeout`.
+`http` and `websocket` link libcurl (`libcurl4-openssl-dev` on Debian and Ubuntu; macOS ships it). Their calls work on an async task, where only the task waits and cancellation or `async.timeout` ends a wait at once, and on a plain thread, where they block it and honour the thread's `async.timeout`. On macOS, libcurl is built
+without `poll()` and fails a transfer whose socket's descriptor is 1024 or more, so a process holding a thousand
+descriptors cannot fetch there.
 
 ## Install
 
@@ -43,7 +45,7 @@ Small, general packages that know nothing about Rivet, zsp or zeron. Product cod
 ## Development
 
 ```console
-$ opm test bare          # and http, websocket
+$ opm test async         # and bare, http, websocket, nbio, nbio/tests
 ```
 
 Releasing: tag `vX.Y.Z` and push the tag. The repository is one module, so every package shares the version.

@@ -32,12 +32,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          for package in bare http websocket nbio nbio/tests; do
+          for package in bare async http websocket nbio nbio/tests; do
             opm test "$package" -vet-unused
           done
 
   windows:
-    # opm's installer is for Linux and macOS; the packages tested here need nothing but the compiler.
+    # opm's installer is for Linux and macOS; the packages tested here need nothing but the compiler (which ships
+    # libcurl for Windows).
     runs-on: windows-latest
     defaults:
       run:
@@ -53,6 +54,6 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: "1"
       - name: Unit tests
         run: |
-          for package in bare nbio nbio/tests; do
+          for package in bare async http websocket nbio nbio/tests; do
             odin test "$package" -vet-unused
           done
