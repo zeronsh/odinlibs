@@ -1,14 +1,19 @@
 package websocket
 
+import "base:runtime"
 import "core:bytes"
 import "core:c"
 import "core:crypto"
 import "core:crypto/legacy/sha1"
 import "core:encoding/base64"
 import "core:encoding/endian"
+import "core:net"
 import "core:strings"
-import "core:sys/posix"
+import "core:sync"
+import "core:time"
 import curl "vendor:curl"
+
+import "../async"
 
 MAX_MESSAGE_BYTES :: 64 * 1024 * 1024
 MAX_HANDSHAKE_BYTES :: 16 * 1024
@@ -30,8 +35,9 @@ Error :: enum {
 	Handshake_Failed,
 	Protocol_Error,
 	Message_Too_Large,
-	Timed_Out,
+	Timed_Out, // the call's timeout_ms, or the caller's deadline (async.timeout), passed
 	Closed,
+	Cancelled, // the calling task was cancelled
 }
 
 Message :: struct {
@@ -39,10 +45,11 @@ Message :: struct {
 	data:   []byte,
 }
 
+// A client connection. Its calls wait through async: on a task, only the task waits; off a task, the thread.
 Conn :: struct {
 	handle:          ^curl.CURL,
-	socket:          posix.FD,
-	buffer:        [dynamic]byte,
+	socket:          net.TCP_Socket,
+	buffer:          [dynamic]byte,
 	consumed:        int,
 	message:         [dynamic]byte,
 	fragment_opcode: Opcode,
@@ -72,23 +79,13 @@ dial :: proc(url: string, options: Dial_Options = {}, allocator := context.alloc
 		conn = nil
 	}
 
-	conn.handle = curl.easy_init()
-	if conn.handle == nil {
-		return conn, .Connect_Failed
-	}
-	connect_url := strings.clone_to_cstring(strings.concatenate({target.scheme, "://", target.authority, "/"}, context.temp_allocator), context.temp_allocator)
-	curl.easy_setopt(conn.handle, .URL, connect_url)
-	curl.easy_setopt(conn.handle, .CONNECT_ONLY, c.long(1))
-	curl.easy_setopt(conn.handle, .NOSIGNAL, c.long(1))
-	curl.easy_setopt(conn.handle, .CONNECTTIMEOUT_MS, c.long(timeout_ms))
-	if curl.easy_perform(conn.handle) != .E_OK {
-		return conn, .Connect_Failed
-	}
+	connect_url := strings.concatenate({target.scheme, "://", target.authority, "/"}, context.temp_allocator)
+	conn.handle = connect(connect_url, timeout_ms) or_return
 	socket: curl.socket_t
 	if curl.easy_getinfo(conn.handle, .ACTIVESOCKET, &socket) != .E_OK || socket == curl.SOCKET_BAD {
 		return conn, .Connect_Failed
 	}
-	conn.socket = posix.FD(socket)
+	conn.socket = net.TCP_Socket(socket)
 
 	nonce: [16]byte
 	crypto.rand_bytes(nonce[:])
@@ -124,7 +121,7 @@ dial :: proc(url: string, options: Dial_Options = {}, allocator := context.alloc
 		if len(conn.buffer) > MAX_HANDSHAKE_BYTES {
 			return conn, .Handshake_Failed
 		}
-		wait(conn, {.IN}, timeout_ms) or_return
+		wait(conn, .Readable, timeout_ms) or_return
 		fill(conn) or_return
 		head_end = bytes.index(conn.buffer[:], {'\r', '\n', '\r', '\n'})
 	}
@@ -185,19 +182,31 @@ write :: proc(conn: ^Conn, opcode: Opcode, payload: []byte, timeout_ms := 30_000
 	return send_all(conn, frame, timeout_ms)
 }
 
-wait :: proc(conn: ^Conn, events: posix.Poll_Event, timeout_ms: int) -> Error {
-	descriptor := posix.pollfd{fd = conn.socket, events = events}
-	for {
-		ready := posix.poll(&descriptor, 1, c.int(timeout_ms))
-		switch {
-		case ready > 0:
-			return nil
-		case ready == 0:
-			return .Timed_Out
-		case posix.errno() != .EINTR:
-			return .Closed
-		}
+Event :: enum {
+	Readable,
+	Writable,
+}
+
+// Waits until the connection can be read or written: for timeout_ms at most (none if negative), and no later than
+// the caller's deadline.
+wait :: proc(conn: ^Conn, event: Event, timeout_ms: int) -> Error {
+	if timeout_ms >= 0 {
+		async.timeout(time.Duration(timeout_ms) * time.Millisecond)
+		return wait_for(conn, event)
 	}
+	return wait_for(conn, event)
+}
+
+@(private)
+wait_for :: proc(conn: ^Conn, event: Event) -> Error {
+	switch async.poll(conn.socket, .Receive if event == .Readable else .Send) {
+	case .Ready:
+		return nil
+	case .Timeout:
+		return .Timed_Out
+	case .Invalid_Argument, .Error:
+	}
+	return .Cancelled if async.check() == .Cancelled else .Closed
 }
 
 fill :: proc(conn: ^Conn) -> Error {
@@ -318,7 +327,7 @@ read :: proc(conn: ^Conn, timeout_ms: int) -> (message: Message, err: Error) {
 		if found {
 			return message, nil
 		}
-		wait(conn, {.IN}, timeout_ms) or_return
+		wait(conn, .Readable, timeout_ms) or_return
 		fill(conn) or_return
 	}
 }
@@ -339,7 +348,7 @@ send_all :: proc(conn: ^Conn, data: []byte, timeout_ms: int) -> Error {
 		case .E_OK:
 			remaining = remaining[sent:]
 		case .E_AGAIN:
-			wait(conn, {.OUT}, timeout_ms) or_return
+			wait(conn, .Writable, timeout_ms) or_return
 		case:
 			return .Closed
 		}
@@ -397,4 +406,87 @@ accepts :: proc(head: string, key: string) -> bool {
 		}
 	}
 	return false
+}
+
+// Connects (and, for wss, completes TLS) with curl, on async's blocking pool: a task cancelled or out of time stops
+// waiting at once, and the attempt is aborted on the pool at curl's next progress callback. Off a task, in place.
+@(private)
+connect :: proc(url: string, timeout_ms: int) -> (handle: ^curl.CURL, err: Error) {
+	job := new(Connect_Job, runtime.heap_allocator())
+	job.refs = 2
+	job.handle = curl.easy_init()
+	if job.handle == nil {
+		free(job, runtime.heap_allocator())
+		return nil, .Connect_Failed
+	}
+	curl.easy_setopt(job.handle, .URL, strings.clone_to_cstring(url, context.temp_allocator)) // curl copies strings
+	curl.easy_setopt(job.handle, .CONNECT_ONLY, c.long(1))
+	curl.easy_setopt(job.handle, .NOSIGNAL, c.long(1))
+	curl.easy_setopt(job.handle, .CONNECTTIMEOUT_MS, c.long(timeout_ms))
+	curl.easy_setopt(job.handle, .NOPROGRESS, c.long(0))
+	curl.easy_setopt(job.handle, .XFERINFOFUNCTION, connect_progress)
+	curl.easy_setopt(job.handle, .XFERINFODATA, job)
+
+	result, why := async.blocking(proc(job: ^Connect_Job) -> Error {
+		defer connect_job_release(job)
+		#partial switch curl.easy_perform(job.handle) {
+		case .E_OK:
+			return nil
+		case .E_OPERATION_TIMEDOUT:
+			return .Timed_Out
+		case .E_ABORTED_BY_CALLBACK:
+			return .Cancelled if job.interrupted == .Cancelled else .Timed_Out
+		}
+		return .Connect_Failed
+	}, job)
+	switch {
+	case why == .Cancelled:
+		err = .Cancelled
+	case why != nil:
+		err = .Timed_Out
+	case:
+		err = result
+	}
+	if err == nil {
+		handle, job.handle = job.handle, nil // the caller's now
+	} else if why != nil {
+		sync.atomic_store(&job.abandoned, true)
+	}
+	connect_job_release(job)
+	return
+}
+
+// A connection attempt: on the heap, owned by the caller and by curl's thread until both let go of it.
+@(private)
+Connect_Job :: struct {
+	refs:        int,
+	abandoned:   bool,
+	handle:      ^curl.CURL,
+	interrupted: async.Error,
+}
+
+@(private)
+connect_job_release :: proc(job: ^Connect_Job) {
+	if sync.atomic_sub(&job.refs, 1) != 1 {
+		return
+	}
+	if job.handle != nil {
+		curl.easy_cleanup(job.handle)
+	}
+	free(job, runtime.heap_allocator())
+}
+
+@(private)
+connect_progress :: proc "c" (user: rawptr, _, _, _, _: curl.off_t) -> c.int {
+	job := (^Connect_Job)(user)
+	if sync.atomic_load(&job.abandoned) {
+		job.interrupted = .Cancelled
+		return 1
+	}
+	context = runtime.default_context()
+	if why := async.check(); why != nil {
+		job.interrupted = why
+		return 1
+	}
+	return 0
 }

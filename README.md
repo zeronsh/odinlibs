@@ -4,12 +4,13 @@ General-purpose [Odin](https://odin-lang.org) packages: building blocks with no 
 
 | Import | |
 |---|---|
-| `odinlibs/http` | an HTTP/1.1 server with streaming responses and server-sent events, and a client on libcurl |
-| `odinlibs/websocket` | a websocket client (RFC 6455) over libcurl's connect-only mode |
+| `odinlibs/async` | tasks on fibers over nbio: I/O, timers, locks and channels that suspend a task instead of blocking a thread, with cancellation and deadlines; see `async/DESIGN.md` |
+| `odinlibs/http` | an HTTP/1.1 server (a task per connection) with streaming responses and server-sent events, and a client on libcurl; on async |
+| `odinlibs/websocket` | a websocket client (RFC 6455) over libcurl's connect-only mode; on async |
 | `odinlibs/bare` | a [BARE](https://baremessages.org) codec driven by Odin's type info |
 | `odinlibs/nbio` | the event loop (io_uring, kqueue, IOCP): Odin's `core:nbio` with zsp's fixes, listed in `nbio/PATCHES.md` |
 
-`http` and `websocket` link libcurl (`libcurl4-openssl-dev` on Debian and Ubuntu; macOS ships it).
+`http` and `websocket` link libcurl (`libcurl4-openssl-dev` on Debian and Ubuntu; macOS ships it). Their calls work on an async task, where only the task waits and cancellation or `async.timeout` ends a wait at once, and on a plain thread, where they block it and honour the thread's `async.timeout`.
 
 ## Install
 

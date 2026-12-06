@@ -2,12 +2,14 @@ package http
 
 import "core:net"
 import "core:strings"
-import "core:sync"
 import "core:time"
 
+import "../async"
+
+// A response sent as it is made. Its writes may come from any task or thread: they are sent one after another, whole.
 Stream :: struct {
 	socket: net.TCP_Socket,
-	mutex:  sync.Mutex,
+	mutex:  async.Mutex,
 	broken: bool,
 }
 
@@ -31,15 +33,17 @@ respond_events :: proc(response: ^Response) -> (stream: ^Stream, ok: bool) {
 	return respond_stream(response, 200, "text/event-stream")
 }
 
+// Sends data whole, or marks the stream broken and says false. Interrupted partway (the caller cancelled, or past
+// its deadline), the stream is broken too: the peer has part of a write, and nothing more can be framed after it.
 stream_write :: proc(stream: ^Stream, data: []byte) -> bool {
-	sync.mutex_lock(&stream.mutex)
-	defer sync.mutex_unlock(&stream.mutex)
+	async.mutex_lock(&stream.mutex)
+	defer async.mutex_unlock(&stream.mutex)
 	if stream.broken {
 		return false
 	}
 	remaining := data
 	for len(remaining) > 0 {
-		sent, err := net.send_tcp(stream.socket, remaining)
+		sent, err := async.send_tcp(stream.socket, remaining)
 		if err != nil {
 			stream.broken = true
 			return false
@@ -67,19 +71,24 @@ send_event :: proc(stream: ^Stream, event: string, data: string) -> bool {
 }
 
 stream_close :: proc(stream: ^Stream) {
-	sync.mutex_lock(&stream.mutex)
-	defer sync.mutex_unlock(&stream.mutex)
+	async.mutex_lock(&stream.mutex)
+	defer async.mutex_unlock(&stream.mutex)
 	stream.broken = true
 	net.shutdown(stream.socket, .Both)
 }
 
+// Waits until the peer goes, or the stream breaks, or the caller is cancelled or past its deadline, sending a
+// comment every `heartbeat` meanwhile so that proxies keep the connection open.
 stream_until_closed :: proc(stream: ^Stream, heartbeat := 15 * time.Second) {
-	net.set_option(stream.socket, .Receive_Timeout, heartbeat)
 	scratch: [512]byte
 	for {
-		read, err := net.recv_tcp(stream.socket, scratch[:])
-		#partial switch err {
-		case .Timeout, .Would_Block:
+		read: int
+		err: net.TCP_Recv_Error
+		{
+			async.timeout(heartbeat)
+			read, err = async.recv_tcp(stream.socket, scratch[:])
+		}
+		if err == .Timeout && async.check() == nil { // the heartbeat's, not the caller's
 			if !stream_write(stream, transmute([]byte)string(":\n\n")) {
 				return
 			}
