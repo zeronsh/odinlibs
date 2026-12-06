@@ -3,8 +3,8 @@
 This is the event loop zsp's nodes and `odinlibs/async` run on: non-blocking sockets, files and timers, on io_uring
 (Linux), kqueue (macOS, the BSDs) and I/O completion ports (Windows). It was taken from Odin's `core:nbio`, as the
 `dev-2026-11` release has it, and brought up to `dev-2026-12` (tag commit `709b1cf510c9`), in zsp
-(zeronsh/zeron-state-protocol, where its history is, up to 77222de), and moved here so that everything shares one
-copy. We keep it, with fixes of ours that upstream does not have. Import it as
+(zeronsh/zeron-state-protocol, where its history is, up to 77222de, and its Windows wake fix up to ca9ff19e), and
+moved here so that everything shares one copy. We keep it, with fixes of ours that upstream does not have. Import it as
 `pkg:github.com/zeronsh/odinlibs/nbio`, never `core:nbio`.
 
 - **[PATCHES.md](PATCHES.md)** lists every way it differs from upstream, with why, the test that proves each, and
