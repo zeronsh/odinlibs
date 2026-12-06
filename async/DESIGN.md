@@ -90,7 +90,7 @@ The whole surface:
 | `cancel(t)` | cancel a task and its children |
 | `detach(t)` | let a task outlive its parent (it becomes a child of the runtime) |
 | `yield()`, `sleep(d)`, `sleep_until(t)` | |
-| `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope |
+| `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope; off a task, the thread's, which every call here that blocks the thread honours |
 | `shield()` | no cancellation until the end of the enclosing scope (for cleanup) |
 | `cancelled() -> bool`, `check() -> Error` | for long CPU loops |
 | `now() -> time.Time` | the time: the virtual clock in a deterministic runtime |

@@ -234,6 +234,7 @@ await_from_thread :: proc(t: ^Task_Impl, generation: u32) -> Error {
 			return .None
 		}
 		sync.atomic_mutex_unlock(&t.mutex)
+		thread_check() or_return
 		thread.yield()
 	}
 }

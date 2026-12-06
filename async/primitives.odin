@@ -428,7 +428,27 @@ wait_sleep :: proc(w: ^Waiter, cancellable := true) -> Error {
 		return nil if w.woken else w.why
 	}
 	for sync.atomic_load_explicit((^u32)(&w.futex), .Acquire) == 0 {
-		sync.futex_wait(&w.futex, 0)
+		remaining, bounded := thread_remaining()
+		if !cancellable || !bounded {
+			sync.futex_wait(&w.futex, 0)
+			continue
+		}
+		if remaining > 0 {
+			sync.futex_wait_with_timeout(&w.futex, 0, remaining)
+			continue
+		}
+		// The thread's deadline: off the queue, unless a waker took it first (then its wake is on its way).
+		q := w.queue
+		sync.atomic_mutex_lock(&q.mutex)
+		if !w.woken {
+			wait_unlink(q, w)
+			sync.atomic_mutex_unlock(&q.mutex)
+			return .Timeout
+		}
+		sync.atomic_mutex_unlock(&q.mutex)
+		for sync.atomic_load_explicit((^u32)(&w.futex), .Acquire) == 0 {
+			sync.futex_wait(&w.futex, 0)
+		}
 	}
 	return nil
 }

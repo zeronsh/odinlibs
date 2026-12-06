@@ -281,7 +281,20 @@ select_impl :: proc(cases: []Select_Case, block: bool) -> (index: int, err: Erro
 		park_end(sel.task)
 	} else {
 		for sync.atomic_load_explicit((^u32)(&sel.futex), .Acquire) == 0 {
-			sync.futex_wait(&sel.futex, 0)
+			remaining, bounded := thread_remaining()
+			if !bounded {
+				sync.futex_wait(&sel.futex, 0)
+			} else if remaining > 0 {
+				sync.futex_wait_with_timeout(&sel.futex, 0, remaining)
+			} else if _, ok := sync.atomic_compare_exchange_strong(&sel.chosen, -1, CHOSEN_INTERRUPTED); ok {
+				sel.why = .Timeout // the thread's deadline, before any peer
+				break
+			} else {
+				// A peer claimed it first: its wake is on its way.
+				for sync.atomic_load_explicit((^u32)(&sel.futex), .Acquire) == 0 {
+					sync.futex_wait(&sel.futex, 0)
+				}
+			}
 		}
 	}
 	chosen := sync.atomic_load(&sel.chosen)

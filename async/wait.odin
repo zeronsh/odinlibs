@@ -134,10 +134,15 @@ sleep :: proc(d: time.Duration) -> Error {
 sleep_until :: proc(until: time.Time) -> Error {
 	t := current_task()
 	if t == nil {
+		why: Error
+		until := until
+		if d := tl_deadline; d != {} && time.diff(d, until) > 0 {
+			until, why = d, .Timeout
+		}
 		if remaining := time.diff(time.now(), until); remaining > 0 {
 			time.sleep(remaining)
 		}
-		return nil
+		return why
 	}
 	check() or_return
 	remaining := time.diff(now(), until)
@@ -164,7 +169,10 @@ sleep_until :: proc(until: time.Time) -> Error {
 // Whether the task has been cancelled, or its deadline has passed: .None if neither, or it is shielded.
 check :: proc() -> Error {
 	t := current_task()
-	if t == nil || t.shield > 0 {
+	if t == nil {
+		return thread_check()
+	}
+	if t.shield > 0 {
 		return nil
 	}
 	if sync.atomic_load(&t.cancelled) {
@@ -182,13 +190,15 @@ cancelled :: proc() -> bool {
 }
 
 Deadline_Scope :: struct {
-	task:     ^Task_Impl,
-	previous: time.Time,
+	task:      ^Task_Impl,
+	previous:  time.Time,
+	on_thread: bool,
 }
 
 // Until the end of the scope it is called in, the task's deadline is at most `d` from now: every call that
 // suspends ends with .Timeout once it passes, and tasks started meanwhile inherit it. A deadline only tightens: one
-// already sooner stays.
+// already sooner stays. Off a task, the thread's: every call of this package that blocks the thread ends with
+// .Timeout once it passes (a lock's wait for its mutex but; as on a task).
 @(deferred_out = deadline_end)
 timeout :: proc(d: time.Duration) -> Deadline_Scope {
 	return deadline_begin(time.time_add(now(), d))
@@ -204,7 +214,11 @@ deadline :: proc(at: time.Time) -> Deadline_Scope {
 deadline_begin :: proc(at: time.Time) -> Deadline_Scope {
 	t := current_task()
 	if t == nil {
-		return {}
+		previous := tl_deadline
+		if previous == {} || time.diff(at, previous) > 0 {
+			tl_deadline = at
+		}
+		return {previous = previous, on_thread = true}
 	}
 	previous := t.deadline
 	if previous == {} || time.diff(at, previous) > 0 {
@@ -217,7 +231,32 @@ deadline_begin :: proc(at: time.Time) -> Deadline_Scope {
 deadline_end :: proc(s: Deadline_Scope) {
 	if s.task != nil {
 		s.task.deadline = s.previous
+	} else if s.on_thread {
+		tl_deadline = s.previous
 	}
+}
+
+// Off a task, the thread's deadline, set by `timeout` and `deadline`: none if zero.
+@(private, thread_local)
+tl_deadline: time.Time
+
+// Off a task: .Timeout if the thread's deadline has passed.
+@(private)
+thread_check :: proc() -> Error {
+	if d := tl_deadline; d != {} && time.diff(time.now(), d) <= 0 {
+		return .Timeout
+	}
+	return nil
+}
+
+// Off a task: how long the thread may block before its deadline, and whether it has one.
+@(private)
+thread_remaining :: proc() -> (remaining: time.Duration, bounded: bool) {
+	d := tl_deadline
+	if d == {} {
+		return 0, false
+	}
+	return max(time.diff(time.now(), d), 0), true
 }
 
 // Until the end of the scope it is called in, neither cancellation nor a deadline interrupts the task: for cleanup

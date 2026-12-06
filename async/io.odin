@@ -352,12 +352,22 @@ io_run :: proc(op: ^nbio.Operation, interruptible := true) -> (result: nbio.Oper
 	nbio.exec(op)
 	if io.task == nil {
 		for !io.done {
-			if nbio.tick() != nil {
+			wait := nbio.NO_TIMEOUT
+			if remaining, bounded := thread_remaining(); bounded && interruptible && io.why == nil {
+				if remaining <= 0 {
+					// The thread's deadline: the operation is cancelled, and waited for until the system is done.
+					io.why = .Timeout
+					nbio.cancel(op)
+					continue
+				}
+				wait = remaining
+			}
+			if nbio.tick(wait) != nil {
 				// Nothing it was given may be let go of while the system may have it: so it waits on.
 				time.sleep(time.Millisecond)
 			}
 		}
-		return io.result, nil
+		return io.result, io.why
 	}
 	for !io.done {
 		// Woken only by io_done: an interruption cancels the operation, and its end wakes the task.
