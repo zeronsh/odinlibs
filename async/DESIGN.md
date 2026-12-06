@@ -97,6 +97,7 @@ The whole surface:
 | `deadline_begin(t)`, `deadline_end(s)` | a deadline over a span that is not one scope |
 | `caller_id() -> uintptr` | the caller's task (or thread, off a task), to tell tasks apart where a thread id would not |
 | `this_runtime()`, `use_runtime(h)` | take the caller's runtime on a task, and give it to a thread: where that thread's `go` and `go_root` start tasks, rather than the latest `run`'s (a `blocking` procedure uses its caller's) |
+| `woken_by_thread()` | a scope whose waits a thread outside the runtime ends (posts a Sema, sends on a channel): not taken for a deadlock |
 | `now() -> time.Time` | the time: the virtual clock in a deterministic runtime |
 | `blocking(p, args..) -> (R, Error)` | run `p` on the blocking pool (C libraries that block, CPU work) |
 | I/O | every nbio operation as a call that suspends: `accept`, `dial`, `recv`, `send`, `read`, `write`, `open`, `stat`, `close`, `poll`, `sendfile`, `read_entire_file` |

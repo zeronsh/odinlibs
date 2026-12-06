@@ -48,7 +48,7 @@ Runtime :: struct {
 	searching:    int, // loops woken to look for work, that have not found any yet
 
 	// Deadlocks.
-	blocking:       int, // tasks waiting on the blocking pool
+	blocking:       int, // tasks waiting on the blocking pool, or on another thread (woken_by_thread)
 	deadlock:       Deadlock_Policy,
 	deadlock_after: time.Duration,
 	reported:       u64, // the resumes at the last stall reported, so that each is once

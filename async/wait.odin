@@ -276,3 +276,22 @@ shield_end :: proc(t: ^Task_Impl) {
 		t.shield -= 1
 	}
 }
+
+// Until the end of the scope it is called in, the task's waits are for a thread outside the runtime to end (to post a
+// Sema, send on a channel): while it waits, the runtime does not take it for deadlocked.
+@(deferred_out = woken_by_thread_end)
+woken_by_thread :: proc() -> ^Runtime {
+	t := current_task()
+	if t == nil {
+		return nil
+	}
+	sync.atomic_add(&t.rt.blocking, 1)
+	return t.rt
+}
+
+@(private)
+woken_by_thread_end :: proc(rt: ^Runtime) {
+	if rt != nil {
+		sync.atomic_sub(&rt.blocking, 1)
+	}
+}

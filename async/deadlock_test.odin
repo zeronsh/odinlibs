@@ -131,3 +131,24 @@ no_deadlock_while_something_is_under_way :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expectf(t, len(logs.logs) == 0, "logged %v", logs.logs)
 }
+
+// A task waiting for a thread outside the runtime, said to be (woken_by_thread), is not taken for deadlocked.
+@(test)
+waiting_on_a_thread_is_no_deadlock :: proc(t: ^testing.T) {
+	@(static) posted: Sema
+	@(static) wait_err: Error
+	posted, wait_err = {}, .Gone
+	err := run(proc() {
+		poster := thread.create_and_start(proc() {
+			time.sleep(100 * time.Millisecond) // well past the deadlock check
+			sema_post(&posted)
+		})
+		{
+			woken_by_thread()
+			wait_err = sema_wait(&posted)
+		}
+		blocking(proc(poster: ^thread.Thread) {thread.destroy(poster)}, poster)
+	}, opts = {deadlock = .Fail, deadlock_after = 10 * time.Millisecond})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, wait_err, Error.None)
+}
