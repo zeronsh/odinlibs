@@ -10,7 +10,7 @@ import "core:time"
 import "../async"
 
 // A server on an ephemeral port of the loopback, as a task: its endpoint, and its task to cancel.
-@(private = "file")
+@(private)
 start_server :: proc(handler: Handler) -> (endpoint: net.Endpoint, server: async.Task(net.Network_Error), ok: bool) {
 	listener, err := async.listen_tcp({net.IP4_Loopback, 0})
 	if err != nil {
@@ -24,7 +24,7 @@ start_server :: proc(handler: Handler) -> (endpoint: net.Endpoint, server: async
 	return endpoint, server, true
 }
 
-@(private = "file")
+@(private)
 url_of :: proc(endpoint: net.Endpoint, path: string) -> string {
 	return fmt.tprintf("http://127.0.0.1:%d%s", endpoint.port, path)
 }
