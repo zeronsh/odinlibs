@@ -57,6 +57,64 @@ mutex_guard :: proc(m: ^Mutex) -> bool {
 	return true
 }
 
+// A mutual exclusion lock its holder may lock again, as often as it unlocks. On a task, the task holds it, not its
+// thread: tasks share threads, and a thread's lock would let any task on the thread in. Off a task, the thread holds
+// it.
+Recursive_Mutex :: struct {
+	mutex: Mutex,
+	owner: uintptr, // its holder (recursive_holder), or 0
+	depth: int,
+}
+
+recursive_mutex_lock :: proc(m: ^Recursive_Mutex) {
+	me := recursive_holder()
+	if sync.atomic_load(&m.owner) == me {
+		m.depth += 1
+		return
+	}
+	mutex_lock(&m.mutex)
+	sync.atomic_store(&m.owner, me)
+	m.depth = 1
+}
+
+recursive_mutex_try_lock :: proc(m: ^Recursive_Mutex) -> bool {
+	me := recursive_holder()
+	if sync.atomic_load(&m.owner) == me {
+		m.depth += 1
+		return true
+	}
+	if !mutex_try_lock(&m.mutex) {
+		return false
+	}
+	sync.atomic_store(&m.owner, me)
+	m.depth = 1
+	return true
+}
+
+recursive_mutex_unlock :: proc(m: ^Recursive_Mutex) {
+	m.depth -= 1
+	if m.depth == 0 {
+		sync.atomic_store(&m.owner, 0)
+		mutex_unlock(&m.mutex)
+	}
+}
+
+// Locks until the end of the scope it is called in.
+@(deferred_in = recursive_mutex_unlock)
+recursive_mutex_guard :: proc(m: ^Recursive_Mutex) -> bool {
+	recursive_mutex_lock(m)
+	return true
+}
+
+// Who holds a Recursive_Mutex: the task, by its address (even), or off a task the thread, by its id (made odd).
+@(private = "file")
+recursive_holder :: proc() -> uintptr {
+	if t := current_task(); t != nil {
+		return uintptr(t)
+	}
+	return uintptr(sync.current_thread_id()) << 1 | 1
+}
+
 // A reader-writer lock: many hold it shared, or one alone. Handed over in the order it was waited for, so a writer
 // waiting holds back readers that come after it, and neither starves.
 RW_Mutex :: struct {
@@ -346,21 +404,25 @@ once_do :: proc {
 lock :: proc {
 	mutex_lock,
 	rw_mutex_lock,
+	recursive_mutex_lock,
 }
 
 unlock :: proc {
 	mutex_unlock,
 	rw_mutex_unlock,
+	recursive_mutex_unlock,
 }
 
 try_lock :: proc {
 	mutex_try_lock,
 	rw_mutex_try_lock,
+	recursive_mutex_try_lock,
 }
 
 guard :: proc {
 	mutex_guard,
 	rw_mutex_guard,
+	recursive_mutex_guard,
 }
 
 shared_lock :: proc {

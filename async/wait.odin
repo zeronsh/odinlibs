@@ -210,7 +210,8 @@ deadline :: proc(at: time.Time) -> Deadline_Scope {
 	return deadline_begin(at)
 }
 
-@(private)
+// As `deadline`, for a span that is not a scope: until the deadline_end given what this returns. Spans nest, and end
+// in the order opposite to their beginning.
 deadline_begin :: proc(at: time.Time) -> Deadline_Scope {
 	t := current_task()
 	if t == nil {
@@ -227,7 +228,6 @@ deadline_begin :: proc(at: time.Time) -> Deadline_Scope {
 	return {task = t, previous = previous}
 }
 
-@(private)
 deadline_end :: proc(s: Deadline_Scope) {
 	if s.task != nil {
 		s.task.deadline = s.previous

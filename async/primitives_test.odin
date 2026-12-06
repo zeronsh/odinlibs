@@ -247,3 +247,38 @@ waits_end_by_cancellation_and_deadline :: proc(t: ^testing.T) {
 	testing.expect_value(t, timed_out, Error.Timeout)
 	testing.expect_value(t, posted_to_next, Error.None)
 }
+
+// A Recursive_Mutex is held by its task, not its thread: on one loop, tasks taking turns through yields exclude each
+// other, while each locks it again inside its own hold.
+@(test)
+recursive_mutex_is_held_by_the_task :: proc(t: ^testing.T) {
+	@(static) m: Recursive_Mutex
+	@(static) inside, overlaps: int
+	m, inside, overlaps = {}, 0, 0
+	err := run(proc() {
+		tasks: [8]Task(Nothing)
+		for &k in tasks {
+			k = go(proc() {
+				for _ in 0 ..< 50 {
+					recursive_mutex_lock(&m)
+					recursive_mutex_lock(&m) // again, inside its own hold
+					inside += 1
+					if inside > 1 {
+						overlaps += 1
+					}
+					yield() // another task on this thread runs meanwhile
+					inside -= 1
+					recursive_mutex_unlock(&m)
+					recursive_mutex_unlock(&m)
+				}
+			})
+		}
+		for k in tasks {
+			await(k)
+		}
+	}, opts = {loops = 1})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, overlaps, 0)
+	testing.expect_value(t, m.depth, 0)
+	testing.expect_value(t, m.owner, 0)
+}
