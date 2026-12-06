@@ -401,7 +401,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `sendfile_callback`, `open_exec` (`impl_linux.odin`), `_associate_handle`, `timeout_and_delete` (`impl_posix.odin`).
 - **Status:** no issue, but for kqueue's `target.send.err`, which upstream fixed itself in release dev-2026-12 (impl_posix.odin:1276 there), as we had.
 - **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
-- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`nbio/nbio_linux_test.odin`).
+- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`tests/open_linux_test.odin`).
 
 ### A timer in the system for every timeout (odinlibs)
 - **Platform:** macOS and the BSDs (kqueue), Linux (io_uring); shown on macOS. Windows kept its timeouts in a tree of its own already.
