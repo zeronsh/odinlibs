@@ -544,6 +544,11 @@ _exec :: proc(op: ^Operation) {
 	}
 }
 
+// ODINLIBS: nothing to wait for: kqueue holds no file of an operation's, and a handle closed is closed, its events
+// with it (see end_removed).
+@(private="package")
+_end_removed :: proc(_: ^Event_Loop) {}
+
 @(private="package")
 _remove :: proc(target: ^Operation) {
 	assert(target != nil)

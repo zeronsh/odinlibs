@@ -195,6 +195,8 @@ _exec :: proc(op: ^Operation) {
 	}
 }
 
+_end_removed :: proc(_: ^Event_Loop) {} // ODINLIBS: nothing is the system's
+
 _remove :: proc(target: ^Operation) {
 	#partial switch target.type {
 	case .Timeout:
