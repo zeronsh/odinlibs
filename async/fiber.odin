@@ -19,4 +19,5 @@ Fiber :: struct {
 	using _impl: _Fiber,
 	entry:       Fiber_Entry,
 	data:        rawptr, // whoever made the fiber's
+	forgotten:   bool, // pooled, its stack's memory given back (fiber_forget); until it is used again
 }

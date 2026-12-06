@@ -4,6 +4,8 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
+import "../nbio"
+
 // Why a call that suspends ended without doing what it was asked.
 Error :: enum u8 {
 	None,
@@ -139,7 +141,7 @@ sleep_until :: proc(until: time.Time) -> Error {
 		if d := tl_deadline; d != {} && time.diff(d, until) > 0 {
 			until, why = d, .Timeout
 		}
-		if remaining := time.diff(time.now(), until); remaining > 0 {
+		if remaining := time.diff(nbio.time_now(), until); remaining > 0 {
 			time.sleep(remaining)
 		}
 		return why
@@ -243,7 +245,7 @@ tl_deadline: time.Time
 // Off a task: .Timeout if the thread's deadline has passed.
 @(private)
 thread_check :: proc() -> Error {
-	if d := tl_deadline; d != {} && time.diff(time.now(), d) <= 0 {
+	if d := tl_deadline; d != {} && time.diff(nbio.time_now(), d) <= 0 {
 		return .Timeout
 	}
 	return nil
@@ -256,7 +258,7 @@ thread_remaining :: proc() -> (remaining: time.Duration, bounded: bool) {
 	if d == {} {
 		return 0, false
 	}
-	return max(time.diff(time.now(), d), 0), true
+	return max(time.diff(nbio.time_now(), d), 0), true
 }
 
 // Until the end of the scope it is called in, neither cancellation nor a deadline interrupts the task: for cleanup

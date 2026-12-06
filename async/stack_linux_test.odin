@@ -6,7 +6,7 @@ import "core:testing"
 import "core:time"
 
 // A burst of tasks that each touch most of their stack, then end: their stacks are pooled, and those past the warm
-// ones give back what they used, so the pool holds address space, not memory. Counted page by page in the pooled
+// ones give back what they used once the loop is idle, so the pool holds address space, not memory. Counted page by page in the pooled
 // stacks themselves (mincore), as the process's memory is every test's.
 @(test)
 pooled_stacks_give_back_their_memory :: proc(t: ^testing.T) {
@@ -21,6 +21,9 @@ pooled_stacks_give_back_their_memory :: proc(t: ^testing.T) {
 		}
 		for k in tasks {
 			await(k)
+		}
+		for _ in 0 ..< 2 * FIBER_POOL_MAX / FIBER_TRIM_PER_IDLE {
+			sleep(time.Millisecond) // the loop idle meanwhile, and trimming (loop_trim)
 		}
 		l := tl_loop
 		pooled = len(l.fibers)

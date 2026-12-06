@@ -28,7 +28,7 @@ now :: proc() -> time.Time {
 	if l := tl_loop; l != nil && l.rt.deterministic {
 		return l.rt.clock
 	}
-	return time.now()
+	return nbio.time_now()
 }
 
 @(private)

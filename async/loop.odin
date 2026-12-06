@@ -32,6 +32,7 @@ Loop :: struct {
 	alt_stack:  rawptr, // the overflow handler's, if this loop made one
 	searching:  bool, // woken to look for work to steal, and not found any yet
 	picks:      u64, // tasks picked to run, for FAIR_EVERY
+	live:       int, // tasks started here, or placed here to start, that have not returned: read by other loops
 }
 
 // A runtime, one for each `run` under way: its loops, the root every task of it descends from, and what no loop
@@ -91,6 +92,9 @@ FIBER_POOL_MAX :: 1024 // fibers a loop keeps, free, for tasks to start on; past
 @(private)
 FIBER_POOL_WARM :: 64 // of those, how many keep the memory they used; the rest give it back, keeping the stack
 
+@(private)
+FIBER_TRIM_PER_IDLE :: 64 // of the rest, how many give it back each time the loop is about to sleep
+
 // The scheduler, on each loop's own stack, until the runtime stops.
 @(private)
 loop_run :: proc(l: ^Loop) {
@@ -109,6 +113,7 @@ loop_run :: proc(l: ^Loop) {
 			}
 		}
 		if ran == BATCH || l.ready.len > 0 {
+			loop_trim(l, 1) // a loop never idle gives back its pool's memory all the same, slowly
 			_ = nbio.tick(0)
 			continue
 		}
@@ -151,23 +156,59 @@ loop_find :: proc(l: ^Loop) -> ^Task_Impl {
 	// through a channel) would otherwise keep new ones from ever starting. Go looks at its global queue as often.
 	l.picks += 1
 	if l.picks % FAIR_EVERY == 0 {
-		if n := deque_steal(&l.unstarted); n != nil {
-			return task_of_link(n)
+		for n := deque_steal(&l.unstarted); n != nil; n = deque_steal(&l.unstarted) {
+			if t := start_here(l, task_of_link(n)); t != nil {
+				return t
+			}
 		}
-		if t := shared_take(l); t != nil {
-			return t
+		for t := shared_take(l); t != nil; t = shared_take(l) {
+			if start_here(l, t) != nil {
+				return t
+			}
 		}
 	}
 	if n := fifo_pop(&l.ready); n != nil {
 		return task_of_link(n)
 	}
-	if n := deque_take(&l.unstarted); n != nil {
-		return task_of_link(n)
+	for n := deque_take(&l.unstarted); n != nil; n = deque_take(&l.unstarted) {
+		if t := start_here(l, task_of_link(n)); t != nil {
+			return t
+		}
 	}
-	if t := shared_take(l); t != nil {
-		return t
+	for t := shared_take(l); t != nil; t = shared_take(l) {
+		if start_here(l, t) != nil {
+			return t
+		}
 	}
 	return loop_steal(l)
+}
+
+// A task about to start, on the loop with the fewest live: a task started on a loop stays on it, so one that would
+// start where two more live than elsewhere is given to the loop with the fewest instead, onto its inbox. Loops that
+// made their tasks unevenly (a server's accepting task makes every connection's on its own loop, and runs each
+// before another loop can steal it) would otherwise keep them so: in a benchmark of 64 echo clients, 34 of the 128
+// tasks started on one of 8 loops, 10 on another, and that loop held up every client it served. Returns the task if
+// it starts here; nil if it was given away.
+@(private = "file")
+start_here :: proc(l: ^Loop, t: ^Task_Impl) -> ^Task_Impl {
+	mine := sync.atomic_load_explicit(&l.live, .Relaxed)
+	if mine < 2 || len(l.rt.loops) < 2 || t.loop != nil {
+		return t
+	}
+	least, fewest := l, mine
+	for &other in l.rt.loops {
+		if n := sync.atomic_load_explicit(&other.live, .Relaxed); n < fewest {
+			least, fewest = &other, n
+		}
+	}
+	if mine - fewest < 2 {
+		return t
+	}
+	sync.atomic_add(&least.live, 1) // counted at once, so that others placing meanwhile see it
+	t.loop = least
+	mpsc_push(&least.inbox, &t.link)
+	loop_notify(least)
+	return nil
 }
 
 @(private)
@@ -235,10 +276,14 @@ loop_take_inbox :: proc(l: ^Loop) {
 @(private)
 loop_resume :: proc(l: ^Loop, t: ^Task_Impl) {
 	if t.fiber == nil {
-		t.loop = l
+		if t.loop == nil {
+			t.loop = l
+			sync.atomic_add(&l.live, 1)
+		} // else placed here by another loop, which counted it (start_here)
 		t.fiber = loop_fiber(l, t)
 		if t.fiber == nil {
 			// No stack could be had: the task ends as one that never ran.
+			sync.atomic_sub(&l.live, 1)
 			t.err = .Out_Of_Memory
 			sync.atomic_store(&t.state, .Returned)
 			task_settle(t)
@@ -248,14 +293,10 @@ loop_resume :: proc(l: ^Loop, t: ^Task_Impl) {
 	sync.atomic_store(&t.state, .Running)
 	sync.atomic_store_explicit(&l.resumes, l.resumes + 1, .Relaxed)
 	l.current = t
-	pooled := len(l.fibers)
 	fiber_switch(&l.main, t.fiber)
 	l.current = nil
-	// The task returned, its fiber pooled (`t` may be another's already): past the warm ones, its stack's memory
-	// is given back, now that nothing runs on it.
-	if n := len(l.fibers); n > pooled && n > FIBER_POOL_WARM {
-		fiber_forget(l.fibers[n - 1])
-	}
+	// The task returned, or not: past the most a loop keeps, its fiber is freed (the memory the rest have used is
+	// given back while the loop is idle: loop_trim).
 	for len(l.fibers) > FIBER_POOL_MAX {
 		f := pop(&l.fibers)
 		fiber_free(f)
@@ -268,6 +309,7 @@ loop_fiber :: proc(l: ^Loop, t: ^Task_Impl) -> ^Fiber {
 	if n := len(l.fibers); n > 0 {
 		f := pop(&l.fibers)
 		f.data = t
+		f.forgotten = false
 		return f
 	}
 	f := new(Fiber, runtime.heap_allocator())
@@ -291,6 +333,7 @@ task_fiber_main :: proc "c" (f: ^Fiber) -> ! {
 		t.call(t)
 
 		l := t.loop
+		sync.atomic_sub(&l.live, 1)
 		t.fiber = nil
 		sync.atomic_store(&t.state, .Returned)
 		runtime.default_temp_allocator_destroy(&t.temp)
@@ -372,8 +415,30 @@ loop_search_end :: proc(l: ^Loop) {
 	}
 }
 
+// The memory pooled fibers past the warm ones have used, given back while the loop has nothing else to do, a few at a
+// time (and one a batch while it is never idle): the deepest in the pool first, as the pool is taken from the top. Given back as each task returned, it cost a
+// call into the system each (madvise), and a fault for each page again when the stack was next used: 95% of the
+// system's time, and most of all the time, of a hundred thousand tasks sleeping at once.
+@(private = "file")
+loop_trim :: proc(l: ^Loop, most := FIBER_TRIM_PER_IDLE) {
+	trimmed := 0
+	for i in FIBER_POOL_WARM ..< len(l.fibers) {
+		f := l.fibers[i]
+		if f.forgotten {
+			continue
+		}
+		fiber_forget(f)
+		f.forgotten = true
+		trimmed += 1
+		if trimmed == most {
+			return
+		}
+	}
+}
+
 @(private)
 loop_sleep :: proc(l: ^Loop) {
+	loop_trim(l)
 	loop_search_end(l)
 	sync.atomic_store(&l.sleeping, true)
 	rt := l.rt
