@@ -135,23 +135,44 @@ tasks are ready, otherwise until the next timer or a wake. A wake from another t
 inbox, and only if that loop is asleep is it woken with a syscall (`eventfd`, `EVFILT_USER`,
 `PostQueuedCompletionStatus`), so a busy loop takes cross-thread wakes for the cost of an atomic.
 
+**Waking.** A wake moves a task from Waiting to Ready by compare-and-swap, and only the first takes. A task says it
+waits before anything can find it to wake it: a waiter on another thread (an `await`, and every sync primitive)
+calls `park_begin` under the lock its waker takes it by, and suspends after the lock is let go of (`park_end`). A
+wake that comes in between finds it waiting, makes it ready, and it is resumed once it has suspended, by its own
+loop. Saying it waits only once it parks lost such wakes: the waker found it running, and it slept for good.
+
 **Deadlock.** When every loop is idle, no I/O or timer is pending and tasks are still waiting, they can never wake:
 `run` reports which tasks wait on what, and returns `.Deadlock`, instead of hanging.
 
 ## I/O and cancellation
 
-Each I/O call preps the nbio operation on the current loop, with the task's deadline as its `expires`, and
-suspends. The callback stores the result and makes the task ready.
+Each I/O call has the shape of the blocking call it stands for: core:net's for sockets (`listen_tcp`,
+`accept_tcp`, `dial_tcp`, `recv_tcp`/`recv_udp`/`recv`, `send_tcp`/`send_udp`/`send`, `make_bound_udp_socket`),
+nbio's for files (`open`, `read`, `write`, `stat`, `close`, `read_entire_file`), and `poll` and `sendfile`. Code
+moves over by the package's name, and returns the error types it already handles.
+
+On a task, a call preps the nbio operation on the task's loop and parks. Its callback copies the result (nbio
+takes the operation back once the callback returns) and wakes the task.
 
 **Cancellation waits for the kernel.** A cancelled task cannot return from `recv` while the kernel may still write
-into its buffer (io_uring's cancel is asynchronous), nor while IOCP still owns its `OVERLAPPED`. So async adds
-`nbio.cancel(op)` to nbio: unlike `remove`, which is silent, `cancel` asks the platform to stop the operation and
-still calls back, once, when the platform is finished with it, with `.Canceled` or with its real result if it
-completed first. The task wakes only then. With an operation in flight, cancellation costs one more completion,
-never a use after free.
+into its buffer (io_uring's cancel is asynchronous), nor while IOCP still owns its `OVERLAPPED`. So nbio has
+`cancel(op)`: unlike `remove`, which is silent, it still calls back, once, when the platform is finished with the
+operation, with its real result if it completed as it was cancelled. Cancelling the task, or its deadline passing,
+cancels the operation it waits on; the task wakes only at that callback. With an operation in flight, cancellation
+costs one more completion, never a use after free.
 
-**Off a task.** On a plain thread, the same call runs the operation on that thread's own nbio loop and ticks it
-until done: blocking I/O with the same code path, timeouts included.
+**Nothing is lost to a cancellation.** If the operation completed as it was cancelled (data received, a connection
+accepted or dialled, a file opened), the call returns that, as if it had not been cancelled: the next call that
+suspends says why. Otherwise it returns the call's own error for it: `.Interrupted` (core:net's word for a
+cancellation) or `.Timeout` for sockets, `FS_Error.Cancelled` or `.Timeout` for files. A shielded task is
+neither. `close` is never interrupted.
+
+**Off a task.** On a plain thread, the same call runs the operation on that thread's own nbio loop (made if it has
+none) and ticks it until done: blocking I/O with the same code path.
+
+**Sockets and loops.** On Linux and macOS any loop may do I/O on any socket. On Windows a socket is tied to the
+completion port of the loop that made or accepted it, for good; nbio hands a completion that arrives at another
+loop's port to the operation's own loop, so a task may use a socket on whichever loop it runs, at the cost of a hop.
 
 ## Synchronisation
 
@@ -181,10 +202,11 @@ and its result is dropped.
 ## Order of work
 
 1. `nbio` into odinlibs, unchanged, with its tests, PATCHES.md and the upstream repros. zsp then imports it from
-   here, in a pull request of its own.
-2. Fibers and stacks on every platform, with tests and the switch benchmark.
+   here, in a pull request of its own. (Moved; zsp's pull request to come.)
+2. Fibers and stacks on every platform, with tests and the switch benchmark. (Done, but the benchmark.)
 3. The scheduler: `run`, `go`, `await`, `yield`, `sleep`, cancellation, deadlines, structured lifetimes, stealing.
-4. `nbio.cancel`, then I/O calls on every operation, on and off tasks.
+   (Done.)
+4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
 5. Sync primitives and channels.
 6. The blocking pool.
 7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.

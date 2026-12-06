@@ -226,9 +226,15 @@ loops_share_the_work :: proc(t: ^testing.T) {
 	options.loops = 4
 	defer options.loops = 0
 	err := run(proc() {
+		// The other loops' threads started first: where a thread takes a while to start (Windows), this one would
+		// otherwise have started every task before they were up, and none would be left to steal.
+		sleep(50 * time.Millisecond)
 		for _ in 0 ..< 4000 {
 			go(proc() {
-				sleep(time.Millisecond)
+				// Work that takes a while, so that one loop cannot start them all before the others have woken to
+				// steal: as a loaded machine's threads may take some milliseconds to.
+				for start := time.tick_now(); time.tick_since(start) < 100 * time.Microsecond; {
+				}
 				sync.atomic_add(&seen[tl_loop.index], 1)
 			})
 		}

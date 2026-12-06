@@ -26,23 +26,39 @@ current_task :: #force_inline proc "contextless" () -> ^Task_Impl {
 
 // Suspends the current task until something wakes it, and says what woke it: .None, or why it was interrupted.
 //
-// The caller has made it findable first, by whatever will wake it. While it waits, cancelling the task or its
-// deadline passing calls `interrupt`, on the task's loop, which must lead to a wake: at once (wake_interrupt, the
-// default), or once what the task waits for has ended (an I/O operation it cancels). Only one wake takes: the first.
-// On a wake that was not the one it registered for, the caller takes itself back from whatever it registered with.
+// The caller has made it findable first, by whatever will wake it on this loop's thread (an nbio callback). While it
+// waits, cancelling the task or its deadline passing calls `interrupt`, on the task's loop, which must lead to a wake:
+// at once (wake_interrupt, the default), or once what the task waits for has ended (an I/O operation it cancels).
+// Only one wake takes: the first. On a wake that was not the one it registered for, the caller takes itself back from
+// whatever it registered with.
 @(private)
 park :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil, use_deadline := true) -> Error {
-	l := t.loop
+	park_begin(t, interrupt, data)
+	return park_end(t, use_deadline)
+}
+
+// The first half of `park`, for a wait whose waker may be on another thread: it says the task waits, and from then a
+// wake takes. Called before the task is findable by its waker (under the lock the waker takes it by), so that no wake
+// comes while the task still runs, when it would find it not waiting and be lost. A wake that comes before park_end
+// suspends it makes it ready: it is resumed only once it has suspended, by this thread.
+@(private)
+park_begin :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil) {
 	t.wait = {interrupt = interrupt, data = data}
 	sync.atomic_store(&t.state, .Waiting)
+}
+
+// The second half of `park`: suspends the task park_begin said waits, until a wake.
+@(private)
+park_end :: proc(t: ^Task_Impl, use_deadline := true) -> Error {
+	l := t.loop
 	// After saying it waits, so that a cancellation either sees it waiting and interrupts it, or is seen here.
 	if t.shield == 0 {
 		if sync.atomic_load(&t.cancelled) {
-			interrupt(t, .Cancelled)
+			t.wait.interrupt(t, .Cancelled)
 		} else if use_deadline && t.deadline != {} {
 			remaining := time.diff(time.now(), t.deadline)
 			if remaining <= 0 {
-				interrupt(t, .Timeout)
+				t.wait.interrupt(t, .Timeout)
 			} else {
 				op := nbio.timeout(remaining, deadline_fired)
 				op.user_data[0] = t
