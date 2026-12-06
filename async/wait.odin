@@ -4,8 +4,6 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-import "../nbio"
-
 // Why a call that suspends ended without doing what it was asked.
 Error :: enum u8 {
 	None,
@@ -56,19 +54,17 @@ park_end :: proc(t: ^Task_Impl, use_deadline := true) -> Error {
 		if sync.atomic_load(&t.cancelled) {
 			t.wait.interrupt(t, .Cancelled)
 		} else if use_deadline && t.deadline != {} {
-			remaining := time.diff(time.now(), t.deadline)
+			remaining := time.diff(now(), t.deadline)
 			if remaining <= 0 {
 				t.wait.interrupt(t, .Timeout)
 			} else {
-				op := nbio.timeout(remaining, deadline_fired)
-				op.user_data[0] = t
-				t.wait.timer = op
+				t.wait.timer = timer_start(remaining, deadline_fired, t)
 			}
 		}
 	}
 	fiber_switch(t.fiber, &l.main)
-	if t.wait.timer != nil {
-		nbio.remove(t.wait.timer)
+	if t.wait.timer != {} {
+		timer_stop(t.wait.timer)
 	}
 	reason := t.wait.reason
 	t.wait = {}
@@ -76,9 +72,9 @@ park_end :: proc(t: ^Task_Impl, use_deadline := true) -> Error {
 }
 
 @(private = "file")
-deadline_fired :: proc(op: ^nbio.Operation) {
-	t := (^Task_Impl)(op.user_data[0])
-	t.wait.timer = nil
+deadline_fired :: proc(data: rawptr) {
+	t := (^Task_Impl)(data)
+	t.wait.timer = {}
 	if sync.atomic_load(&t.state) == .Waiting && t.wait.interrupt != nil {
 		t.wait.interrupt(t, .Timeout)
 	}
@@ -115,7 +111,7 @@ yield :: proc() {
 // Suspends the task for a while. Off a task, sleeps the thread. Ends early, with why, if the task is cancelled or
 // its deadline comes first.
 sleep :: proc(d: time.Duration) -> Error {
-	return sleep_until(time.time_add(time.now(), d))
+	return sleep_until(time.time_add(now(), d))
 }
 
 sleep_until :: proc(until: time.Time) -> Error {
@@ -127,20 +123,23 @@ sleep_until :: proc(until: time.Time) -> Error {
 		return nil
 	}
 	check() or_return
-	remaining := time.diff(time.now(), until)
+	remaining := time.diff(now(), until)
 	if remaining <= 0 {
 		return nil
 	}
-	fired := false
-	op := nbio.timeout(remaining, proc(op: ^nbio.Operation) {
-		(^bool)(op.user_data[1])^ = true
-		wake((^Task_Impl)(op.user_data[0]), .None)
-	})
-	op.user_data[0] = t
-	op.user_data[1] = &fired
+	Sleeper :: struct {
+		task:  ^Task_Impl,
+		fired: bool,
+	}
+	s := Sleeper{task = t}
+	timer := timer_start(remaining, proc(data: rawptr) {
+		s := (^Sleeper)(data)
+		s.fired = true
+		wake(s.task, .None)
+	}, &s)
 	reason := park(t, what = "sleep")
-	if !fired {
-		nbio.remove(op)
+	if !s.fired {
+		timer_stop(timer)
 	}
 	return reason
 }
@@ -154,7 +153,7 @@ check :: proc() -> Error {
 	if sync.atomic_load(&t.cancelled) {
 		return .Cancelled
 	}
-	if t.deadline != {} && time.diff(time.now(), t.deadline) <= 0 {
+	if t.deadline != {} && time.diff(now(), t.deadline) <= 0 {
 		return .Timeout
 	}
 	return nil
@@ -175,7 +174,7 @@ Deadline_Scope :: struct {
 // already sooner stays.
 @(deferred_out = deadline_end)
 timeout :: proc(d: time.Duration) -> Deadline_Scope {
-	return deadline_begin(time.time_add(time.now(), d))
+	return deadline_begin(time.time_add(now(), d))
 }
 
 // As `timeout`, by a time rather than a duration.

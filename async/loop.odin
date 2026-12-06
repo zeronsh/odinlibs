@@ -50,6 +50,12 @@ Runtime :: struct {
 	deadlock_after: time.Duration,
 	reported:       u64, // the resumes at the last stall reported, so that each is once
 	deadlocked:     bool, // a deadlock was failed: run returns .Deadlock
+
+	// Deterministic: one loop, a seeded order, a virtual clock.
+	deterministic:  bool,
+	clock:          time.Time,
+	timers:         [dynamic]^Virtual_Timer, // a heap, soonest first
+	timer_seq:      u64,
 }
 
 // The runtime a thread that is no loop's starts tasks in: the last `run` to begin.
@@ -96,6 +102,15 @@ loop_run :: proc(l: ^Loop) {
 			_ = nbio.tick(0)
 			continue
 		}
+		if l.rt.deterministic {
+			// Nothing ready: what real I/O has finished, else the clock jumps to the next timer. Only with neither does
+			// the loop wait, for real.
+			_ = nbio.tick(0)
+			loop_take_inbox(l)
+			if l.ready.len > 0 || virtual_advance(l.rt) {
+				continue
+			}
+		}
 		loop_sleep(l)
 	}
 }
@@ -104,6 +119,15 @@ loop_run :: proc(l: ^Loop) {
 // loop's oldest.
 @(private)
 loop_next :: proc(l: ^Loop) -> ^Task_Impl {
+	if l.rt.deterministic && l.ready.len > 1 {
+		// Any of the ready, drawn from the seed: the one at the front, after turning the queue round by a draw.
+		l.rand ~= l.rand << 13
+		l.rand ~= l.rand >> 7
+		l.rand ~= l.rand << 17
+		for _ in 0 ..< int(l.rand % u64(l.ready.len)) {
+			fifo_push(&l.ready, fifo_pop(&l.ready))
+		}
+	}
 	if n := fifo_pop(&l.ready); n != nil {
 		return task_of_link(n)
 	}

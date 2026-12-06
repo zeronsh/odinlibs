@@ -27,6 +27,11 @@ Options :: struct {
 	loops:          int, // threads, the caller's among them; 0 for one per core
 	deadlock:       Deadlock_Policy,
 	deadlock_after: time.Duration, // how long a stall lasts before it is called one; 0 for 1 s
+	// Not 0: deterministic. One loop, which runs ready tasks in an order drawn from this seed, on a virtual clock that
+	// jumps to the next timer whenever no task is ready, and runs `blocking` calls in place. A run that does no real
+	// I/O, and that no thread outside it touches, runs the same way every time with the same seed: for tests, to
+	// look for an interleaving that fails, and then to replay it.
+	seed:           u64,
 }
 
 // What `run` does when every task waits and nothing under way can wake any of them: no I/O, no timer, no blocking
@@ -117,6 +122,19 @@ detach :: proc(task: Task($R)) {
 	}
 }
 
+// A fixed start for a deterministic runtime's clock, so that what it reads is the same every run.
+@(private)
+DETERMINISTIC_EPOCH :: time.Time{_nsec = 946_684_800 * 1e9} // 2000-01-01 00:00:00 UTC
+
+// A well-mixed 64-bit number from any other, for seeding.
+@(private)
+splitmix :: proc "contextless" (x: u64) -> u64 {
+	z := x + 0x9E3779B97F4A7C15
+	z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
+	z = (z ~ (z >> 27)) * 0x94D049BB133111EB
+	return (z ~ (z >> 31)) | 1
+}
+
 // Whether the caller is a task.
 in_task :: proc() -> bool {
 	return current_task() != nil
@@ -144,7 +162,9 @@ spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Run
 	t.started_at = loc
 	task_adopt(parent, t)
 	rt := parent.rt
-	if l := tl_loop; l != nil && l.rt == rt {
+	if l := tl_loop; l != nil && l.rt == rt && rt.deterministic {
+		fifo_push(&l.ready, &t.link) // among the ready, to be drawn in the seed's order
+	} else if l != nil && l.rt == rt {
 		if !deque_push(&l.unstarted, &t.link) {
 			shared_put(rt, t)
 		}
@@ -237,6 +257,11 @@ runtime_begin :: proc(rt: ^Runtime, opts: Options) -> Error {
 	rt.deadlock = opts.deadlock
 	rt.deadlock_after = opts.deadlock_after if opts.deadlock_after > 0 else time.Second
 	count := opts.loops
+	if opts.seed != 0 {
+		rt.deterministic = true
+		rt.clock = DETERMINISTIC_EPOCH
+		count = 1
+	}
 	if count <= 0 {
 		count = os.get_processor_core_count()
 	}
@@ -245,6 +270,10 @@ runtime_begin :: proc(rt: ^Runtime, opts: Options) -> Error {
 		runtime_stop(rt)
 		runtime_end(rt)
 		return .Out_Of_Memory
+	}
+	if rt.deterministic {
+		rt.loops[0].rand = splitmix(opts.seed)
+		select_rand = splitmix(opts.seed + 1)
 	}
 	sync.atomic_store(&latest_runtime, rt)
 	return nil
@@ -270,4 +299,8 @@ runtime_end :: proc(rt: ^Runtime) {
 	}
 	delete(rt.loops, runtime.heap_allocator())
 	rt.loops = nil
+	for v in rt.timers {
+		free(v, runtime.heap_allocator())
+	}
+	delete(rt.timers)
 }

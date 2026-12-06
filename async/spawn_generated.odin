@@ -55,7 +55,7 @@ run_0_0 :: proc(p: proc(), opts := Options{}, loc := #caller_location) -> Error 
 }
 
 blocking_0_0 :: proc(p: proc()) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p()
 		return nil
 	}
@@ -135,7 +135,7 @@ run_0_1 :: proc(p: proc() -> $R, opts := Options{}, loc := #caller_location) -> 
 }
 
 blocking_0_1 :: proc(p: proc() -> $R) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(), nil
 	}
 	Payload :: struct {
@@ -217,7 +217,7 @@ run_0_2 :: proc(p: proc() -> ($R1, $R2), opts := Options{}, loc := #caller_locat
 }
 
 blocking_0_2 :: proc(p: proc() -> ($R1, $R2)) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p()
 		return r1, r2, nil
 	}
@@ -299,7 +299,7 @@ run_1_0 :: proc(p: proc($A1), a1: A1, opts := Options{}, loc := #caller_location
 }
 
 blocking_1_0 :: proc(p: proc($A1), a1: A1) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1)
 		return nil
 	}
@@ -381,7 +381,7 @@ run_1_1 :: proc(p: proc($A1) -> $R, a1: A1, opts := Options{}, loc := #caller_lo
 }
 
 blocking_1_1 :: proc(p: proc($A1) -> $R, a1: A1) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1), nil
 	}
 	Payload :: struct {
@@ -465,7 +465,7 @@ run_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, opts := Options{}, loc := #c
 }
 
 blocking_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1)
 		return r1, r2, nil
 	}
@@ -549,7 +549,7 @@ run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, opts := Options{}, loc := #ca
 }
 
 blocking_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1, a2)
 		return nil
 	}
@@ -633,7 +633,7 @@ run_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, opts := Options{}, loc 
 }
 
 blocking_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1, a2), nil
 	}
 	Payload :: struct {
@@ -719,7 +719,7 @@ run_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, opts := Options
 }
 
 blocking_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1, a2)
 		return r1, r2, nil
 	}
@@ -805,7 +805,7 @@ run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, opts := Options{
 }
 
 blocking_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1, a2, a3)
 		return nil
 	}
@@ -891,7 +891,7 @@ run_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, opts := Op
 }
 
 blocking_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1, a2, a3), nil
 	}
 	Payload :: struct {
@@ -979,7 +979,7 @@ run_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, op
 }
 
 blocking_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1, a2, a3)
 		return r1, r2, nil
 	}
@@ -1067,7 +1067,7 @@ run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, opt
 }
 
 blocking_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1, a2, a3, a4)
 		return nil
 	}
@@ -1155,7 +1155,7 @@ run_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A
 }
 
 blocking_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1, a2, a3, a4), nil
 	}
 	Payload :: struct {
@@ -1245,7 +1245,7 @@ run_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A
 }
 
 blocking_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1, a2, a3, a4)
 		return r1, r2, nil
 	}
@@ -1335,7 +1335,7 @@ run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4
 }
 
 blocking_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1, a2, a3, a4, a5)
 		return nil
 	}
@@ -1425,7 +1425,7 @@ run_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, 
 }
 
 blocking_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1, a2, a3, a4, a5), nil
 	}
 	Payload :: struct {
@@ -1517,7 +1517,7 @@ run_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, 
 }
 
 blocking_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1, a2, a3, a4, a5)
 		return r1, r2, nil
 	}
@@ -1609,7 +1609,7 @@ run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a
 }
 
 blocking_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> Error {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		p(a1, a2, a3, a4, a5, a6)
 		return nil
 	}
@@ -1701,7 +1701,7 @@ run_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3:
 }
 
 blocking_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> (R, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		return p(a1, a2, a3, a4, a5, a6), nil
 	}
 	Payload :: struct {
@@ -1795,7 +1795,7 @@ run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2:
 }
 
 blocking_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> (R1, R2, Error) {
-	if current_task() == nil {
+	if t := current_task(); t == nil || t.rt.deterministic {
 		r1, r2 := p(a1, a2, a3, a4, a5, a6)
 		return r1, r2, nil
 	}
@@ -1888,7 +1888,8 @@ run :: proc{
 // C libraries that block and long CPU work, which would hold up every task on the loop. Off a task, calls `p` there.
 // Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end
 // if it has started, as a thread cannot be stopped safely, and its results are dropped. `p` runs with the caller's
-// context but for its temp allocator; async calls in it block that thread.
+// context but for its temp allocator; async calls in it block that thread. In a deterministic runtime it calls `p`
+// in place, on the task.
 blocking :: proc{
 	blocking_0_0,
 	blocking_0_1,

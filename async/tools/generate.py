@@ -108,7 +108,7 @@ prepare_{name} :: proc(p: {ptype}{argsep}{params}) -> ^Task_Impl {{
             b_take, b_fail = "result := pl.r\n\t", "return {}, {}, err"
             b_ret = "return result.first, result.second, nil"
         blk = f"""blocking_{name} :: proc(p: {ptype}{argsep}{params}) -> {run_ret} {{
-	if current_task() == nil {{
+	if t := current_task(); t == nil || t.rt.deterministic {{
 		{b_off}
 	}}
 	Payload :: struct {{
@@ -155,5 +155,6 @@ out.append(group("blocking", blocking_names, """// Runs `p(args..)` on the block
 // C libraries that block and long CPU work, which would hold up every task on the loop. Off a task, calls `p` there.
 // Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end
 // if it has started, as a thread cannot be stopped safely, and its results are dropped. `p` runs with the caller's
-// context but for its temp allocator; async calls in it block that thread."""))
+// context but for its temp allocator; async calls in it block that thread. In a deterministic runtime it calls `p`
+// in place, on the task."""))
 open("async/spawn_generated.odin", "w").write("\n".join(out))

@@ -93,6 +93,7 @@ The whole surface:
 | `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope |
 | `shield()` | no cancellation until the end of the enclosing scope (for cleanup) |
 | `cancelled() -> bool`, `check() -> Error` | for long CPU loops |
+| `now() -> time.Time` | the time: the virtual clock in a deterministic runtime |
 | `blocking(p, args..) -> (R, Error)` | run `p` on the blocking pool (C libraries that block, CPU work) |
 | I/O | every nbio operation as a call that suspends: `accept`, `dial`, `recv`, `send`, `read`, `write`, `open`, `stat`, `close`, `poll`, `sendfile`, `read_entire_file` |
 | sync | `Mutex`, `RW_Mutex`, `Cond`, `Sema`, `Wait_Group`, `Once`, `Event`, `Chan(T)` with `select` |
@@ -251,8 +252,14 @@ context but its own temp allocator, and async calls in it block its thread. Off 
   cancellation at each kind of suspension, structured lifetimes, every sync primitive, cross-loop wakes.
 - Stress: millions of tasks, random cancellation, random deadlines, cross-loop ping-pong, and the loop's own
   invariants checked after every tick in debug builds.
-- Deterministic mode: `run` with a seed and one loop runs ready tasks in a seeded random order with a virtual clock,
-  so a failing interleaving can be replayed exactly.
+- Deterministic mode: `run(p, opts = {seed = n})` runs one loop, which draws the next task to run from among the
+  ready ones by the seed, on a virtual clock (`now()`) that starts at 2000-01-01 and jumps to the next timer whenever
+  no task is ready, so sleeps and deadlines of hours pass at once, in order. `blocking` calls run in place, and
+  `select` draws its cases from the seed too. A run that does no real I/O, and that no thread outside it touches,
+  then runs the same way every time with the same seed: a test runs many seeds to look for an interleaving that
+  fails, and the failing seed replays it exactly, under a debugger if need be. Real I/O still works, but its
+  completions come when they come, and the clock jumps past them when nothing else is ready (as Tokio's paused clock
+  does), so a deadline around I/O there passes as soon as the loop is idle.
 - CI on Linux (amd64, arm64), macOS (arm64) and Windows (amd64), with `-sanitize:address` where the platform has it.
 - Benchmarks against Go and Tokio for spawn, switch, channel ping-pong and an echo server.
 
@@ -266,6 +273,6 @@ context but its own temp allocator, and async calls in it block its thread. Off 
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
 5. Sync primitives and channels. (Done.)
 6. The blocking pool. (Done.)
-7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Deadlock reports, the overflow handler and giving back pooled stacks done.)
+7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Deadlock reports, the overflow handler, giving back pooled stacks and deterministic mode done; stress and benchmarks to come.)
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
    started this).

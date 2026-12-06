@@ -5,8 +5,6 @@ import "core:mem"
 import "core:sync"
 import "core:time"
 
-import "../nbio"
-
 @(private)
 Task_State :: enum u32 {
 	Free,      // in a pool
@@ -26,7 +24,7 @@ Wait :: struct {
 	interrupt: proc(t: ^Task_Impl, reason: Error),
 	data:      rawptr,
 	reason:    Error, // the waker's, set before the task is made ready
-	timer:     ^nbio.Operation, // the deadline's, while it may still fire
+	timer:     Timer, // the deadline's, while it may still fire
 	what:      string, // what it waits on, for a deadlock's report
 }
 
