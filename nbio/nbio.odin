@@ -127,9 +127,16 @@ timer_fallback: bool
 wake_fallback: bool
 
 // ZSP: for tests: on Windows, how long a loop let go of on this thread waits for what it has under way, nothing of it
-// taken, before it is kept for good (nil: 10 s; see release_stuck). Nothing elsewhere.
+// taken, before it is kept for good (nil: 10 s; see release_stuck). ODINLIBS: on Linux, how long a loop let go of, or
+// end_removed, waits with nothing it waits for answered, before it says so and gives up (nil: 10 s; see
+// RELEASE_WAIT in impl_linux.odin). Nothing elsewhere.
 @(thread_local)
 release_wait: Maybe(time.Duration)
+
+// ODINLIBS: for tests: on Linux, how many of the next submissions end_removed or a loop let go of on this thread makes
+// are refused, as the kernel refuses entries it has no memory for (EAGAIN). Nothing elsewhere, nor in a tick.
+@(thread_local)
+refuse_submits: int
 
 // ZSP: for tests: whether this thread's event loop times its waits by a timer finer than the system's clock tick: on
 // Windows, whether it has its high-resolution timer; elsewhere the system's own waits are, and so it does.
@@ -311,6 +318,9 @@ held for want of room in the ring among them, and waits until each operation rem
 file of an operation's, and on Windows a handle closed lets go of its socket, whatever is under way on it; there it
 does nothing. A file's sending is not waited for: it acts by copies of its own of the socket and the file, and stops
 at its next step, letting go of them.
+
+Never for ever: should the system answer nothing it waits for for 10 s, or fail, that is said, as an error, through
+context.logger, and it returns.
 
 WARN: only from the thread of the event loop.
 */

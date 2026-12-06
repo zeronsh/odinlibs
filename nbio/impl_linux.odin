@@ -230,15 +230,19 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
-	end_under_way(l) // ZSP
+	// ZSP: and where the kernel did not end it all, the loop's memory kept for good, as on Windows (release_stuck), for
+	// the kernel to write into: the wake's among it.
+	ended := end_under_way(l)
 	linux.close(l.wake.read.handle)
-	free(l.wake, l.allocator)
+	if ended {
+		free(l.wake, l.allocator)
+	}
 
 	queue.destroy(&l.unqueued)
 	queue.destroy(&l.completed)
 	queue.destroy(&l.taken)
 	uring.destroy(&l.ring)
-	return
+	return !ended
 }
 
 // ZSP: everything the kernel has of the loop's, ended and its completion taken, before the ring is let go of: so that
@@ -256,9 +260,10 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 // cancel of everything, and every completion taken (and dropped: nobody is called back) until each entry taken from the
 // ring has had its own (each has one: no operation here is multishot, nor skips its completion). Where the kernel has
 // no cancel of everything (before Linux 5.19, whose close cancels polls at once), what is under way is left to it, as
-// before.
+// before. Where it answers nothing for RELEASE_WAIT, or fails, that is said, as an error, and false returned: the
+// kernel may still write into what is under way, so the loop's memory is kept for good (_destroy).
 @(private="package")
-end_under_way :: proc(l: ^Event_Loop) {
+end_under_way :: proc(l: ^Event_Loop) -> (ended: bool) {
 	ring := &l.ring
 	sq := &ring.sq
 	for i := sync.atomic_load_explicit(sq.head, .Acquire); i != sq.sqe_tail; i += 1 {
@@ -275,6 +280,8 @@ end_under_way :: proc(l: ^Event_Loop) {
 	CANCEL_ANY :: 1 << 2 // IORING_ASYNC_CANCEL_ANY: whatever the operation (Linux 5.19)
 	asked := false
 	cqes: [128]linux.IO_Uring_CQE = ---
+	limit := release_wait.? or_else RELEASE_WAIT
+	since := time.tick_now() // when the kernel last answered
 	for !asked || sq.sqe_tail != ring.cq.head^ {
 		if !asked {
 			// Where the ring is full, there is room once what fills it is given the kernel, below.
@@ -285,22 +292,111 @@ end_under_way :: proc(l: ^Event_Loop) {
 				asked = true
 			}
 		}
-		_, _ = uring.submit(ring, 0, nil)
-		if sync.atomic_load_explicit(sq.head, .Acquire) == ring.cq.head^ {
-			return // the kernel has nothing of ours to complete, and took nothing more: what is left, it will not take
-		}
-		n, err := uring.copy_cqes(ring, cqes[:], 1)
-		if err == .EINTR {
-			continue
-		} else if err != nil {
-			return
+		left := max(limit - time.tick_since(since), 0)
+		n, err := take_round(ring, cqes[:], left)
+		if err != nil {
+			stuck(int(sq.sqe_tail - ring.cq.head^), "an event loop let go of", fmt_errno(err), kept = true)
+			return false
 		}
 		for cqe in cqes[:n] {
 			if cqe.user_data == ALL && cqe.res < 0 && linux.Errno(-cqe.res) != .ENOENT {
-				return // no cancel of everything here: what is under way is the kernel's to cancel as the ring closes
+				return true // no cancel of everything here: what is under way is the kernel's to cancel as the ring closes
 			}
 		}
+		if n > 0 {
+			since = time.tick_now()
+		} else if left == 0 {
+			stuck(int(sq.sqe_tail - ring.cq.head^), "an event loop let go of", "", kept = true)
+			return false
+		}
 	}
+	return true
+}
+
+// ZSP: how long end_under_way and end_removed wait for the kernel, answering nothing, before they say so and give up
+// (release_wait, for tests, in its place): a cancel is answered at once, and what it cannot stop (a file's read or
+// write the kernel's worker has begun) in the time the disk takes. Never for ever: a thread hung silently is worse than
+// a port held, or a loop's memory kept.
+RELEASE_WAIT :: 10 * time.Second
+
+// ZSP: one round of end_under_way's and end_removed's: what the ring has, given the kernel; and what has completed,
+// taken into `cqes`, waiting for it no longer than `most` if nothing has. The kernel may refuse what it is given for
+// want of room for completions (EBUSY: some wait in its overflow) or of memory (EAGAIN): what has completed is taken
+// then, which makes room, and it is given again at the next round, the wait short while anything waits to be given
+// (io_uring_enter(2)). Any other failure is returned. Upstream had no such round.
+take_round :: proc(ring: ^uring.Ring, cqes: []linux.IO_Uring_CQE, most: time.Duration) -> (n: u32, err: linux.Errno) {
+	serr: linux.Errno
+	if refuse_submits > 0 {
+		refuse_submits -= 1
+		serr = .EAGAIN // for tests: as the kernel refuses an entry it has no memory for
+	} else {
+		_, serr = uring.submit(ring, 0, nil)
+	}
+	#partial switch serr {
+	case .NONE, .EINTR, .EBUSY, .EAGAIN:
+	case:
+		return 0, serr
+	}
+	// Ready ones, and those in the kernel's overflow, which this flushes to the ring.
+	n, err = uring.copy_cqes(ring, cqes, 0)
+	if err == .EINTR || err == .EBUSY {
+		n, err = 0, nil
+	}
+	if err != nil || n > 0 || most <= 0 {
+		return
+	}
+	wait := most
+	if uring.sq_ready(ring) > 0 {
+		wait = min(wait, time.Millisecond) // refused: given again soon, whether or not anything completes meanwhile
+	}
+	ts := linux.Time_Spec{time_sec = uint(wait / time.Second), time_nsec = uint(wait % time.Second)}
+	ext := linux.IO_Uring_Getevents_Arg{ts = &ts}
+	_, werr := linux.io_uring_enter2(ring.fd, 0, 1, {.GETEVENTS, .EXT_ARG}, &ext)
+	#partial switch werr {
+	case .NONE, .ETIME, .EINTR, .EBUSY:
+	case:
+		return 0, werr
+	}
+	n, err = uring.copy_cqes(ring, cqes, 0)
+	if err == .EINTR || err == .EBUSY {
+		n, err = 0, nil
+	}
+	return
+}
+
+// ZSP: what end_under_way or end_removed gave up on, said as an error, as release_stuck says it on Windows.
+stuck :: proc(left: int, who: string, failure: string, kept: bool) {
+	if context.logger.procedure == nil || .Error < context.logger.lowest_level {
+		return
+	}
+	b: strings.Builder
+	b.buf.allocator = context.temp_allocator
+	strings.write_string(&b, who)
+	strings.write_string(&b, " still has ")
+	strings.write_int(&b, left)
+	strings.write_string(&b, " under way in the kernel")
+	if failure != "" {
+		strings.write_string(&b, ", which failed: ")
+		strings.write_string(&b, failure)
+	} else {
+		strings.write_string(&b, ", nothing of it completed for ")
+		strings.write_i64(&b, i64((release_wait.? or_else RELEASE_WAIT) / time.Millisecond))
+		strings.write_string(&b, " ms")
+	}
+	if kept {
+		strings.write_string(&b, ". The loop's memory is kept, for the kernel to write into, and what it holds is held until the kernel cancels it as the ring closes.")
+	} else {
+		strings.write_string(&b, ". Their files are held until they complete, at the loop's ticks.")
+	}
+	context.logger.procedure(context.logger.data, .Error, strings.to_string(b), context.logger.options, #location())
+}
+
+fmt_errno :: proc(err: linux.Errno) -> string {
+	b: strings.Builder
+	b.buf.allocator = context.temp_allocator
+	strings.write_string(&b, "errno ")
+	strings.write_int(&b, int(err))
+	return strings.to_string(b)
 }
 
 // ZSP: a completion taken from the ring: its operation is the kernel's no longer, and nothing end_removed waits for.
@@ -311,6 +407,7 @@ took_cqe :: proc(l: ^Event_Loop, cqe: linux.IO_Uring_CQE) {
 	}
 	if cqe.user_data & UNMADE_MASK == 0 && awaited(op) {
 		l.awaited -= 1 // removed as the kernel had it, as _remove counted it: the no-op made in place of one never was
+		assert(l.awaited >= 0, "nbio: more removed operations completed than were counted")
 	}
 	op._impl.sqe = nil
 }
@@ -341,13 +438,19 @@ complete_cqe :: proc(cqe: linux.IO_Uring_CQE) {
 // that takes it (io_uring_enter, as it runs what the cancel left for this thread), before it returns: so a handle its
 // owner closed is closed once this returns, and one closed after is closed as it is. What was not removed is not waited
 // for, and holds its files still.
+//
+// Not for ever: where nothing it waits for is answered for RELEASE_WAIT, or the kernel fails, that is said, as an error,
+// and it returns; what it waited for holds its files until it completes, which the loop's ticks take as ever. (Only a
+// kernel that never answers a cancel, or a count of ours gone wrong, which took_cqe asserts against, comes to that.)
 @(private="package")
 _end_removed :: proc(l: ^Event_Loop) {
 	cqes: [128]linux.IO_Uring_CQE = ---
+	limit := release_wait.? or_else RELEASE_WAIT
+	since := time.tick_now() // when the last of what it waits for was taken
 	for l.awaited > 0 {
 		// The ring given the kernel, which takes every entry and so frees all its room; then the cancels held for want
 		// of it, as many as now fit, and those given it too. The rest, if any, at the next round.
-		_, _ = uring.submit(&l.ring, 0, nil)
+		_, _ = take_round(&l.ring, cqes[:0], 0)
 		for _ in 0 ..< queue.len(l.unqueued) {
 			op := queue.pop_front(&l.unqueued)
 			if op.type == ._Remove && op._remove.target != nil && ring_room(l) > 1 {
@@ -357,18 +460,26 @@ _end_removed :: proc(l: ^Event_Loop) {
 			pok, _ := queue.push_back(&l.unqueued, op)
 			ensure(pok, "unqueued queue allocation failure")
 		}
-		_, _ = uring.submit(&l.ring, 0, nil)
 
-		n, err := uring.copy_cqes(&l.ring, cqes[:], 1)
-		if err == .EINTR {
-			continue
-		} else if err != nil {
-			return // nothing to take them by: the next tick will say so
-		}
+		left := max(limit - time.tick_since(since), 0)
+		before := l.awaited
+		n, err := take_round(&l.ring, cqes[:], left)
 		for cqe in cqes[:n] {
 			took_cqe(l, cqe)
 			pok, _ := queue.push_back(&l.taken, cqe)
 			ensure(pok, "taken queue allocation failure")
+		}
+		if err != nil {
+			stuck(l.awaited, "end_removed: an event loop", fmt_errno(err), kept = false)
+			return
+		}
+		if l.awaited < before {
+			since = time.tick_now()
+		} else if left == 0 && l.awaited > 0 {
+			// Neither what was removed nor anything else answered: given up on, not waited for for ever, though its
+			// files are held until it completes, which the loop's ticks take as ever.
+			stuck(l.awaited, "end_removed: an event loop", "", kept = false)
+			return
 		}
 	}
 }
