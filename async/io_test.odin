@@ -191,3 +191,52 @@ files_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect(t, same)
 }
+
+// A task whose sends all go at once never suspends for them, but yields every so often: the others on its loop
+// still run meanwhile.
+@(test)
+io_done_at_once_still_yields :: proc(t: ^testing.T) {
+	@(static) ticks, sent: int
+	ticks, sent = 0, 0
+	err := run(proc() {
+		listener, lerr := listen_tcp({net.IP4_Loopback, 0})
+		assert(lerr == nil)
+		defer close(listener)
+		ep, _ := net.bound_endpoint(listener)
+		reader := go(proc(listener: net.TCP_Socket) {
+			client, _, err := accept_tcp(listener)
+			if err != nil {
+				return
+			}
+			defer close(client)
+			buf: [65536]byte
+			for {
+				n, rerr := recv_tcp(client, buf[:])
+				if rerr != nil || n == 0 {
+					return
+				}
+			}
+		}, listener)
+		ticker := go(proc() {
+			for check() == nil {
+				ticks += 1
+				yield()
+			}
+		})
+		s, derr := dial_tcp(ep)
+		assert(derr == nil)
+		msg: [16]byte
+		for _ in 0 ..< 20_000 {
+			if _, serr := send_tcp(s, msg[:]); serr != nil {
+				break
+			}
+			sent += 1
+		}
+		close(s)
+		await(reader)
+		cancel(ticker)
+	}, opts = {loops = 1})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, sent, 20_000)
+	testing.expectf(t, ticks >= 20_000 / FAST_OPS_BEFORE_YIELD / 2, "the ticker ran %d times beside 20000 sends", ticks)
+}

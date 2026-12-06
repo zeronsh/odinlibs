@@ -67,6 +67,7 @@ Task_Impl :: struct {
 	inline:         [INLINE_PAYLOAD]byte `fmt:"-"`,
 	name:           string,
 	started_at:     runtime.Source_Code_Location, // where `go` (or `run`) was called
+	fast_ops:       int, // I/O done at once, without suspending, since it last did
 	err:            Error, // why it ended without its result, if it did
 }
 

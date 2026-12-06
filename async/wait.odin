@@ -63,6 +63,7 @@ park_end :: proc(t: ^Task_Impl, use_deadline := true) -> Error {
 		}
 	}
 	fiber_switch(t.fiber, &l.main)
+	t.fast_ops = 0
 	if t.wait.timer != {} {
 		timer_stop(t.wait.timer)
 	}
@@ -96,6 +97,21 @@ wake_interrupt :: proc(t: ^Task_Impl, reason: Error) {
 	wake(t, reason)
 }
 
+// I/O done at once, without suspending: every so many in a row, the task yields, so that one whose sockets always
+// have data does not keep the rest of its loop from running.
+@(private)
+io_fast_spent :: proc() {
+	if t := current_task(); t != nil {
+		t.fast_ops += 1
+		if t.fast_ops >= FAST_OPS_BEFORE_YIELD {
+			yield()
+		}
+	}
+}
+
+@(private)
+FAST_OPS_BEFORE_YIELD :: 64
+
 // Lets the other ready tasks on this loop run, and the loop look at I/O, before going on.
 yield :: proc() {
 	t := current_task()
@@ -106,6 +122,7 @@ yield :: proc() {
 	sync.atomic_store(&t.state, .Ready)
 	fifo_push(&t.loop.ready, &t.link)
 	fiber_switch(t.fiber, &t.loop.main)
+	t.fast_ops = 0
 }
 
 // Suspends the task for a while. Off a task, sleeps the thread. Ends early, with why, if the task is cancelled or

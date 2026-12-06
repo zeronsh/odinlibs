@@ -132,13 +132,17 @@ send_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_S
 	if len(buf) == 0 {
 		return 0, nil
 	}
+	sent := io_try_send(int(socket), buf)
+	if sent == len(buf) {
+		return sent, nil
+	}
 	off_task, ok := io_loop()
 	if !ok {
-		return 0, .Insufficient_Resources
+		return sent, .Insufficient_Resources
 	}
 	defer io_loop_end(off_task)
-	r, why := io_run(nbio.prep_send(socket, {buf}, io_done))
-	n = r.send.sent
+	r, why := io_run(nbio.prep_send(socket, {buf[sent:]}, io_done))
+	n = sent + r.send.sent
 	err, _ = r.send.err.(net.TCP_Send_Error)
 	if why != nil && n < len(buf) {
 		err = .Timeout if why == .Timeout else .Interrupted

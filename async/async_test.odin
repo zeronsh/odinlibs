@@ -248,3 +248,22 @@ loops_share_the_work :: proc(t: ^testing.T) {
 	testing.expect_value(t, total, 4000)
 	testing.expectf(t, used > 1, "the work ran on %d loops of 4", used)
 }
+
+// A task that always yields does not keep a task started after it from ever starting.
+@(test)
+yielding_does_not_starve_new_tasks :: proc(t: ^testing.T) {
+	@(static) started: bool
+	started = false
+	err := run(proc() {
+		go(proc() {
+			for !sync.atomic_load(&started) {
+				yield()
+			}
+		})
+		go(proc() {
+			sync.atomic_store(&started, true)
+		})
+	}, opts = {loops = 1})
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, started)
+}

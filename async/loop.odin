@@ -30,6 +30,8 @@ Loop :: struct {
 	resumes:    u64, // tasks run: what a stall is told from
 	io_pending: int, // nbio's operations under way, as of when the loop last went to sleep
 	alt_stack:  rawptr, // the overflow handler's, if this loop made one
+	searching:  bool, // woken to look for work to steal, and not found any yet
+	picks:      u64, // tasks picked to run, for FAIR_EVERY
 }
 
 // A runtime, one for each `run` under way: its loops, the root every task of it descends from, and what no loop
@@ -43,6 +45,7 @@ Runtime :: struct {
 	shared_mutex: sync.Mutex,
 	shared_len:   int,
 	idle:         int, // loops asleep, or about to be
+	searching:    int, // loops woken to look for work, that have not found any yet
 
 	// Deadlocks.
 	blocking:       int, // tasks waiting on the blocking pool
@@ -74,6 +77,9 @@ tl_loop: ^Loop
 
 @(private)
 BATCH :: 64 // tasks run between looks at I/O
+
+@(private)
+FAIR_EVERY :: 61 // picks between which a task not yet started goes before the ready ones
 
 @(private)
 FIBER_POOL_MAX :: 1024 // fibers a loop keeps, free, for tasks to start on; past this they are freed
@@ -119,6 +125,15 @@ loop_run :: proc(l: ^Loop) {
 // loop's oldest.
 @(private)
 loop_next :: proc(l: ^Loop) -> ^Task_Impl {
+	t := loop_find(l)
+	if t != nil {
+		loop_found_work(l)
+	}
+	return t
+}
+
+@(private = "file")
+loop_find :: proc(l: ^Loop) -> ^Task_Impl {
 	if l.rt.deterministic && l.ready.len > 1 {
 		// Any of the ready, drawn from the seed: the one at the front, after turning the queue round by a draw.
 		l.rand ~= l.rand << 13
@@ -126,6 +141,17 @@ loop_next :: proc(l: ^Loop) -> ^Task_Impl {
 		l.rand ~= l.rand << 17
 		for _ in 0 ..< int(l.rand % u64(l.ready.len)) {
 			fifo_push(&l.ready, fifo_pop(&l.ready))
+		}
+	}
+	// Now and then a task not yet started goes first, the oldest: tasks always ready (yielding, or waking each other
+	// through a channel) would otherwise keep new ones from ever starting. Go looks at its global queue as often.
+	l.picks += 1
+	if l.picks % FAIR_EVERY == 0 {
+		if n := deque_steal(&l.unstarted); n != nil {
+			return task_of_link(n)
+		}
+		if t := shared_take(l); t != nil {
+			return t
 		}
 	}
 	if n := fifo_pop(&l.ready); n != nil {
@@ -305,22 +331,46 @@ loop_wake_io :: proc(l: ^Loop) {
 	sync.mutex_unlock(&l.io_mutex)
 }
 
-// Wakes one sleeping loop, if any is, to steal what was just made.
+// Wakes one sleeping loop, if any is, to steal what was just made: unless one is looking for work already, which
+// will find it. A loop that finds work while looking wakes another in turn (loop_found_work), so that a burst of
+// work spreads over the loops one at a time, and a stream of it does not wake a loop for every task.
 @(private)
 loops_notify_one :: proc(rt: ^Runtime, from: ^Loop) {
-	if sync.atomic_load(&rt.idle) == 0 {
+	if sync.atomic_load(&rt.idle) == 0 || sync.atomic_load(&rt.searching) > 0 {
 		return
 	}
 	for &other in rt.loops {
 		if &other != from && sync.atomic_load(&other.sleeping) && sync.atomic_exchange(&other.sleeping, false) {
+			sync.atomic_add(&rt.searching, 1)
+			sync.atomic_store(&other.searching, true)
 			loop_wake_io(&other)
 			return
 		}
 	}
 }
 
+// A loop has found something to run: if it was woken to look, it no longer is, and if it was the last looking,
+// another is woken to look for what may be left.
+@(private = "file")
+loop_found_work :: proc(l: ^Loop) {
+	if sync.atomic_load(&l.searching) && sync.atomic_exchange(&l.searching, false) {
+		if sync.atomic_sub(&l.rt.searching, 1) == 1 {
+			loops_notify_one(l.rt, l)
+		}
+	}
+}
+
+// A loop that was looking for work gives up, before its last look: whoever makes work after then wakes a loop.
+@(private = "file")
+loop_search_end :: proc(l: ^Loop) {
+	if sync.atomic_load(&l.searching) && sync.atomic_exchange(&l.searching, false) {
+		sync.atomic_sub(&l.rt.searching, 1)
+	}
+}
+
 @(private)
 loop_sleep :: proc(l: ^Loop) {
+	loop_search_end(l)
 	sync.atomic_store(&l.sleeping, true)
 	rt := l.rt
 	sync.atomic_add(&rt.idle, 1)

@@ -162,6 +162,15 @@ path (switch, wake, I/O) touches only the loop's own memory.
 deque). An idle loop steals from the others before sleeping. A task has no stack and no state until it starts, so
 moving one costs nothing, and work spreads at spawn time across cores.
 
+**Waking loops to steal, one at a time.** A spawn wakes a sleeping loop to steal it only if no loop is already
+looking for work; a loop woken to look that finds some wakes one more. So a burst spreads over the loops as fast as
+they find work, and a stream of spawns does not wake a loop per task: waking for every spawn cost 1.7 µs a task in
+a burst of a million, to 0.35 µs after (Go's "spinning" threads, the same idea).
+
+**Fair to new tasks.** A loop runs ready tasks before starting new ones, but every 61st pick it starts the oldest new
+one first (or one from the shared queue), as Go looks at its global queue: tasks always ready, yielding or waking
+each other through a channel, would otherwise keep a task spawned after them from ever starting.
+
 **A tick** runs the ready tasks (at most a batch, so I/O is never starved), then ticks nbio: without waiting if
 tasks are ready, otherwise until the next timer or a wake. A wake from another thread is pushed onto the target's
 inbox, and only if that loop is asleep is it woken with a syscall (`eventfd`, `EVFILT_USER`,
@@ -193,6 +202,11 @@ moves over by the package's name, and returns the error types it already handles
 
 On a task, a call preps the nbio operation on the task's loop and parks. Its callback copies the result (nbio
 takes the operation back once the callback returns) and wakes the task.
+
+**A send is tried first.** Outside Windows, `send_tcp` first sends with `MSG_DONTWAIT`, and only what did not go is
+given to nbio: a send that fits the socket's buffer, nearly all of them, is one system call, not a submission, a
+suspension and a resumption. A task whose I/O keeps completing at once never suspends for it, so every 64 such in a
+row it yields, as Tokio's budget does, and the rest of its loop runs.
 
 **Cancellation waits for the kernel.** A cancelled task cannot return from `recv` while the kernel may still write
 into its buffer (io_uring's cancel is asynchronous), nor while IOCP still owns its `OVERLAPPED`. So nbio has
@@ -250,8 +264,10 @@ context but its own temp allocator, and async calls in it block its thread. Off 
 
 - Unit tests per piece: switches (all registers that must survive do), stacks and the overflow handler,
   cancellation at each kind of suspension, structured lifetimes, every sync primitive, cross-loop wakes.
-- Stress: millions of tasks, random cancellation, random deadlines, cross-loop ping-pong, and the loop's own
-  invariants checked after every tick in debug builds.
+- Stress (`stress_test.odin`): a million tasks in a tree, 100 000 asleep at once, 20 000 doing a mix of every
+  kind of wait while a third are cancelled and deadlines cut others short (under `deadlock = .Fail`, which caught
+  the test's own deadlocks while it was written), and 32 pairs passing 100 000 values each across four loops. The
+  suite runs them small every time; `-define:ASYNC_STRESS=true` at full scale, about 2.5 s with `-o:speed`.
 - Deterministic mode: `run(p, opts = {seed = n})` runs one loop, which draws the next task to run from among the
   ready ones by the seed, on a virtual clock (`now()`) that starts at 2000-01-01 and jumps to the next timer whenever
   no task is ready, so sleeps and deadlines of hours pass at once, in order. `blocking` calls run in place, and
@@ -261,7 +277,24 @@ context but its own temp allocator, and async calls in it block its thread. Off 
   completions come when they come, and the clock jumps past them when nothing else is ready (as Tokio's paused clock
   does), so a deadline around I/O there passes as soon as the loop is idle.
 - CI on Linux (amd64, arm64), macOS (arm64) and Windows (amd64), with `-sanitize:address` where the platform has it.
-- Benchmarks against Go and Tokio for spawn, switch, channel ping-pong and an echo server.
+- Benchmarks (`bench/`, beside the same programs in Go, `bench/go`, and Tokio, `bench/tokio`). On an 8-core EPYC VM,
+  Go 1.23 and Tokio 1.x, nanoseconds an operation, medians of runs:
+
+  | | async | Go | Tokio |
+  |---|---|---|---|
+  | spawn and await, one loop | 140 | 230 | 315 |
+  | spawn a million, then await, all loops | 330–450 | 340 | 325 |
+  | yield, one loop | 23 | 62 | 117 |
+  | round trip through unbuffered channels, one loop | 100 | 200 | 340 (mpsc of 1) |
+  | the same, all loops | 105 | 175 | 9 000 |
+  | buffered channel, one way | 24 | 25 | 53 |
+  | uncontended mutex | 7.6 | 7.8 | 28 |
+  | TCP echo over loopback, 64 clients, messages a second | 554 000 | 679 000 | 460 000 |
+
+  The echo is the one Go wins: its time is mostly the kernel's (TCP, and this VM's netfilter), and what is left is
+  io_uring's wait on a socket with no data yet (a poll armed and a completion posted) against Go's epoll. A send is
+  tried at once before it is given to nbio (most go), which took the echo from 520 000 to here; a receive tried
+  first mostly finds nothing and only adds a system call, so it is not.
 
 ## Order of work
 
@@ -273,6 +306,6 @@ context but its own temp allocator, and async calls in it block its thread. Off 
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
 5. Sync primitives and channels. (Done.)
 6. The blocking pool. (Done.)
-7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Deadlock reports, the overflow handler, giving back pooled stacks and deterministic mode done; stress and benchmarks to come.)
+7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Done.)
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
    started this).
