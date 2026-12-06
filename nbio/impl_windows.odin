@@ -312,9 +312,18 @@ wake_destroy :: proc(l: ^Event_Loop) {
 }
 
 // ZSP: the wake's packet tied to its event and the port, as the loop goes to wait, if it is not already: from then on
-// a wake puts it on the port, and one sent already, as the loop worked, puts it there at once. Where the system will
-// not tie it, the loop is woken by APCs from then on (see _Event_Loop.wake_by_apc), its waits being alertable; and
-// `woken` says whether a wake set the event before it could know that, which then is not to be waited for.
+// a wake puts it on the port. Where the system will not tie it, the loop is woken by APCs from then on (see
+// _Event_Loop.wake_by_apc), its waits being alertable. `woken` says whether a wake set the event before the loop could
+// wait for it, which then is not to be waited for.
+//
+// A wake that set the event already, after the tick took `woken` and before this, the system says as it ties the packet
+// (AlreadySignaled), and it is taken as a wake here: the tick does not wait. Microsoft's documentation does not say
+// whether the packet is then put on the port (on Windows 11 it is, and the event, auto-reset, is reset as a wait on it
+// would reset it), so the loop counts on neither: the packet is taken back, off the port if it is there, and the event
+// reset. Both are then as they are before any wake, untied and not set, and the next arm ties the packet afresh. The
+// wake that set the event is had by this tick, which waits for nothing; so is one that sets it after the reset, whose
+// event, still set, then ends the next tick's wait at once: a spurious wake, a tick that does not wait, never a lost
+// one. Two system calls more, only where a wake races the arm.
 wake_arm :: proc(l: ^Event_Loop) -> (woken: bool) {
 	if l.wake_waiting || l.wake_by_apc { // only this thread changes either
 		return false
@@ -326,9 +335,21 @@ wake_arm :: proc(l: ^Event_Loop) -> (woken: bool) {
 		sync.atomic_store_explicit(&l.wake_by_apc, true, .Seq_Cst)
 		return win.WaitForSingleObject(l.wake, 0) == win.WAIT_OBJECT_0
 	}
-	l.wake_waiting = true
-	return false
+	if !signaled {
+		l.wake_waiting = true
+		return false
+	}
+	// STATUS_PENDING: the packet is on its way to the port, and can be neither taken back nor tied again until it is
+	// taken off it. It is left tied, then, and taken off as any packet of the wake's is (wake_fired), by this tick's
+	// look at the port or a later one's.
+	if NtCancelWaitCompletionPacket(l.wake_packet, true) == WAIT_PACKET_PENDING {
+		l.wake_waiting = true
+	}
+	win.ResetEvent(l.wake)
+	return true
 }
+
+WAIT_PACKET_PENDING :: win.NTSTATUS(0x00000103) // STATUS_PENDING, as NtCancelWaitCompletionPacket gives it
 
 // ZSP: whether a completion taken from the port is the wake's packet, which is then to be tied again.
 wake_fired :: #force_inline proc(l: ^Event_Loop, event: win.OVERLAPPED_ENTRY) -> bool {
