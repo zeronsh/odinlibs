@@ -208,7 +208,10 @@ await_begin :: proc(t: ^Task_Impl, generation: u32) -> (^Task_Impl, Error) {
 	}
 	if me == nil {
 		sync.atomic_mutex_unlock(&t.mutex)
-		return nil, await_from_thread(t, generation)
+		if err := await_from_thread(t, generation); err != nil {
+			return nil, err
+		}
+		return t, nil
 	}
 	t.awaiter = me
 	// Waiting before the lock is let go of: task_finish may take the awaiter and wake it at once, from another loop.

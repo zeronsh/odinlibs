@@ -297,3 +297,26 @@ go_root_outlives_its_starter :: proc(t: ^testing.T) {
 	testing.expect(t, slept_through, "the root task was cut short by its starter's deadline")
 	testing.expect(t, awaited, "the root task's handle could not be awaited")
 }
+
+// A plain thread awaits a task of the runtime that has not finished yet: it waits for it, and takes its results.
+@(test)
+thread_awaits_an_unfinished_task :: proc(t: ^testing.T) {
+	@(static) value: int
+	@(static) value_err, nothing_err: Error
+	value, value_err, nothing_err = 0, .Gone, .Gone
+	err := run(proc() {
+		blocking(proc() { // the pool's thread: off a task
+			nothing := go(proc() {sleep(30 * time.Millisecond)})
+			nothing_err = await(nothing)
+			answer := go(proc() -> int {
+				sleep(30 * time.Millisecond)
+				return 42
+			})
+			value, value_err = await(answer)
+		})
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, nothing_err, Error.None)
+	testing.expect_value(t, value_err, Error.None)
+	testing.expect_value(t, value, 42)
+}
