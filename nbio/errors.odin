@@ -32,6 +32,9 @@ FS_Error :: enum i32 {
 	EOF                = i32(PLATFORM_ERR_EOF),
 	Exists             = i32(PLATFORM_ERR_EXISTS),
 	Not_Found          = i32(PLATFORM_ERR_NOT_FOUND),
+	// ODINLIBS: what odinlibs/async returns of an operation it cancelled, its task having been cancelled, before it
+	// did anything. Never nbio's own result.
+	Cancelled          = i32(PLATFORM_ERR_CANCELLED),
 }
 
 Platform_Error :: _Platform_Error

@@ -130,6 +130,14 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours (#68):** in `handle_results`, a removed operation whose timer fires keeps it, for `cleanup` to delete and retire. What kqueue says later of a retired operation, in the same results, is ignored.
 - **Test:** `loop_timeouts_removed_and_made_as_others_fire` (`tests/timers_test.odin`). **Repro:** `nbio_removed_timer_fires_twice`.
 
+### A tick with nothing given kqueue, not waiting (odinlibs)
+- **Platform:** macOS, the BSDs.
+- **Symptom:** `tick`, with nothing under way, returns at once, whatever its timeout: a tick of 50 ms returned after 24 µs on an M4 Pro. A loop that waits only to be woken by `wake_up` spins through its ticks, a core's worth: each of odinlibs/async's loops did, while its tasks waited on one another, and under a test suite's worth of them the machine's cores went to spinning.
+- **Upstream:** `__tick` (impl_posix.odin) waits only while something is in `submitted`. `tick` says it "blocks for up-to timeout waiting for events if there is nothing to do", and on Linux and Windows it does.
+- **Status:** no issue.
+- **Ours (marked `ODINLIBS:`):** it waits whenever nothing was called back, for its time or a `wake_up`, as the other platforms do. `run` is unchanged: it ticks only while something is under way.
+- **Test:** `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`), which fails so on macOS without the change. **Repro:** none yet.
+
 ## nbio/, io_uring (Linux): impl_linux.odin
 
 ### What a removed operation got, left open
@@ -331,6 +339,15 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Ours (#57):** what cannot be tied is closed and refused, with `Association_Error.No_Event_Loop` (new) where the thread has no loop.
 - **Test:** `tests/loops_windows_test.odin`. **Repro:** `nbio_loopless_association`.
 
+### A wake_up given as the loop was about to sleep, lost; and a tick with nothing under way, not waiting (odinlibs)
+- **Platform:** Windows.
+- **Symptom:** a loop woken from another thread just before it slept slept on, until something else woke it: odinlibs/async's tests hung 6 runs in 10. And `tick`, with nothing under way, returned at once whatever its timeout (a tick of 50 ms returned after 100 ns), so a loop waiting only to be woken spun: a hung test's loops had used some 1150 s of CPU in five minutes.
+- **Upstream:** `_wake_up` (impl_windows.odin) queues its APC only to a loop already `.Sleeping`. nbio's own callers queue what they wake it for where the loop looks once it is `.Sleeping`, so they lose nothing; a caller with its own queue (odinlibs/async's inbox) lost its wake. `__tick` returned before its wait when the pool had nothing outstanding.
+- **Status:** no issue.
+- **Ours (marked `ODINLIBS:`):** every `wake_up` sets `wake_pending` first, sequentially consistent, and the loop takes it as it says it sleeps: either the loop sees it and does not wait, or the waker sees the loop `.Sleeping` and wakes it, as on Linux (eventfd) and macOS (EVFILT_USER), where a wake is kept until taken. A tick with nothing under way waits, for its time or a wake.
+- **Tests:** `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`), which fails so without the change; the hang, by `odinlibs/async`'s tests under load. **Repro:** none yet.
+- **Known since:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`tests/timers_test.odin`) fails 2 runs in 3 when the whole suite runs at once, its timeout some 20 ms late; alone it passes, 8 runs in 8. Not yet looked into.
+
 ## nbio/, all platforms: nbio.odin and every impl
 
 ### No system error code with an operation
@@ -429,6 +446,7 @@ None of these changes upstream's behaviour, so none has a repro. Those marked `O
 - **`Receive_Buffer_Size_Forced`** (socket_option*.odin): `SO_RCVBUFFORCE` on Linux, past `net.core.rmem_max`, where the process has CAP_NET_ADMIN. Where it is refused, the size asked before stands. Test: `socket_options_hold_what_was_asked`.
 - **`Exclusive_Address`** (socket_option*.odin): `SO_EXCLUSIVEADDRUSE`, Windows only. It is unsupported elsewhere.
 - **`IPv6_Only`** (socket_option*.odin, #47): `IPV6_V6ONLY`, set on an IPv6 socket before it is bound, so that it takes no IPv4 and an IPv4 socket may have the same port beside it. Test: `socket_options_hold_what_was_asked`.
+- **`FS_Error.Cancelled`** (errors*.odin; marked `ODINLIBS:`): what odinlibs/async returns of a file operation it cancelled before it did anything. nbio itself never returns it. -101 where nbio's own codes are negative (Linux, the BSDs, macOS), `OPERATION_ABORTED` on Windows.
 - **`cancel`** (nbio.odin, `Operation.cancelled`; marked `ODINLIBS:`), for odinlibs/async: as `remove`, but the callback is still called, exactly once, when the system is done with the operation, so that its buffers may then be let go of. It is handed what the operation got, if it completed as it was cancelled: data received, a connection accepted or dialled, a file opened (the callback's to close). Each impl calls it where a removed one is let go of: `release_removed` and the completed queue on Linux, `handle_completed`'s removed branch and `maybe_callback` on kqueue, `maybe_callback` and `_remove`'s direct timeout on Windows. On Windows a cancelled operation keeps its own result where a removed one's is made an abort, and `cancelling` stops a read, write, send, receive or file sending of all at the step that completed, as `removing` does on Linux. Tests: `tests/cancel_test.odin`; `cancel_loses_nothing_that_arrived` failed on Windows before the last, every datagram received into the buffer reported as `Invalid_Argument`, and lost.
 
 ## Not changed, but known
@@ -440,6 +458,14 @@ None of these changes upstream's behaviour, so none has a repro. Those marked `O
 - **Status:** no issue (the platform's).
 - **Ours:** unchanged.
 - **Test:** `loop_keeps_a_write_when_a_read_of_its_socket_is_removed` (a forwarder's case: a write waiting on a socket goes on when a read of that socket is removed; on Windows it fails if the loop cancels all of a socket's I/O, with `CancelIoEx(handle, nil)`). `loop_counts_every_change_it_gives_kqueue`, which removes one of two reads, runs only on kqueue for this reason.
+
+### Timeouts late beside many others, on a busy macOS (odinlibs)
+- **Platform:** macOS.
+- **Symptom:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` fails when the whole of `nbio/tests` runs at once: 100 timeouts of 10 ms, made beside 2048 of 10 s, fire 16 to 20 ms late at the median, where a thread sleeping meanwhile wakes 0.2 to 0.5 ms late. Run alone, or with fewer tests beside it, it passes. Seen on an M4 Pro (work-laptop, 2026-12-06), before and after odinlibs' changes alike.
+- **Upstream:** not looked into. The timers are absolute and critical (`NOTE_ABSOLUTE`, `NOTE_CRITICAL`), so neither the time of their registration nor coalescing should make them late.
+- **Status:** not known; not yet looked into.
+- **Ours:** unchanged.
+- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`tests/timers_test.odin`).
 
 ## Elsewhere in Odin
 

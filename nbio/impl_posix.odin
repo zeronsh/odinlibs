@@ -189,7 +189,10 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	tick_timer := false
 	// ZSP: and nothing was called back above, whose caller learns of what that did only once the tick returns (see
 	// compute_wait in impl_windows.odin). Upstream waited all the same.
-	if queue.len(l.completed) == 0 && n == 0 && len(l.submitted) > 0 {
+	// ODINLIBS: with nothing given kqueue, as well: the wait is then for a wake_up, or the time. Upstream returned at
+	// once, where the other platforms wait, as `tick` says it does: a loop with only wake_up to wait for, as each of
+	// odinlibs/async's whose tasks all wait on one another, spun through it.
+	if queue.len(l.completed) == 0 && n == 0 {
 		if timeout > 0 && ODIN_OS == .Darwin && len(l.pending) < cap(l.pending) {
 			// ZSP: on macOS the wait for a time is a timer's, one that fires when due (TIMER_PRECISE), set with the
 			// changes this kevent call gives: kevent's own timeout is coalesced with others' as the system likes,

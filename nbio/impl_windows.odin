@@ -84,6 +84,11 @@ _Event_Loop :: struct {
 		Waking,
 		Sleeping,
 	},
+	// ODINLIBS: a wake_up not yet seen by a wait: set by every wake_up, and taken by the next wait, which then does
+	// not wait. Upstream's wake_up woke only a loop already .Sleeping, and one given as the loop was about to sleep
+	// was lost: nbio's own callers queue what they wake it for where the loop looks once it is .Sleeping, but a
+	// caller that keeps its own queue, as odinlibs/async does, had its wake dropped, and the loop slept for good.
+	wake_pending:  bool,
 }
 
 @(private="package")
@@ -614,15 +619,14 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		handle_taken(op)
 	}
 
-	if pool.num_outstanding(&l.operation_pool) == 0 {
-		wait_for(l, -1) // ZSP: nothing to wait for: nor is the timer left set for what was
-		return nil
-	}
-
+	// ODINLIBS: with nothing under way, it waits all the same, for its time or a wake_up, as `tick` says it does and
+	// Linux does. Upstream returned at once, and a loop waiting only to be woken spun through its ticks. (The timer
+	// left set for what was is cancelled by wait_for, as before, when it waits for ever.)
 	wait := compute_wait(l, timeout, next_timeout, ran)
 
 	if wait != 0 {
-		sync.atomic_store_explicit(&l.state, .Sleeping, .Release)
+		sync.atomic_store(&l.state, .Sleeping) // ODINLIBS: sequentially consistent, against wake_pending
+		woken := sync.atomic_exchange(&l.wake_pending, false) // ODINLIBS: woken already, as it was about to sleep
 
 		// There could be a race condition where we go sleeping at the same time as things get queued
 		// and a wakeup isn't done because the state is not .Sleeping yet.
@@ -645,6 +649,9 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 		next_timeout, fired = check_timeouts(l)
 		ran ||= fired
 		wait = compute_wait(l, timeout, next_timeout, ran)
+		if woken {
+			wait = 0
+		}
 	}
 
 	// ZSP: the wait is the port's for nothing, and the timer's, to the microsecond, for a while (see _Event_Loop.timer).
@@ -665,6 +672,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 			}
 		}
 
+		// ODINLIBS: a wake_up given while it waited is spent: it ended the wait, or the loop is awake anyway, and its
+		// caller looks at what it woke it for once the tick returns.
+		if actual_timeout != 0 {
+			sync.atomic_store(&l.wake_pending, false)
+		}
 		sync.atomic_store_explicit(&l.state, .Working, .Relaxed)
 
 		if actual_timeout > 0 {
@@ -1334,6 +1346,9 @@ _associate_socket :: proc(socket: Any_Socket, l: ^Event_Loop) -> Association_Err
 
 @(private="package")
 _wake_up :: proc(l: ^Event_Loop) {
+	// ODINLIBS: said first, sequentially consistent, as the loop says it sleeps before it looks: so either the loop
+	// sees this, and does not wait, or this sees it .Sleeping, and wakes it.
+	sync.atomic_store(&l.wake_pending, true)
 	_, exchanged := sync.atomic_compare_exchange_strong(&l.state, .Sleeping, .Waking)
 	if exchanged {
 		win.QueueUserAPC(proc "system" (Parameter: win.ULONG_PTR) {}, l.thread, 0)
