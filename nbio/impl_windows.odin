@@ -596,7 +596,7 @@ handle_taken :: proc(op: ^Operation) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 	debug("tick")
 
-	l.now = time.now()
+	l.now = time_now()
 	// ZSP: whether this tick has called anything back before its wait, which it then does not wait (see compute_wait).
 	ran: bool
 	next_timeout, fired := check_timeouts(l)
@@ -681,7 +681,7 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> (err: General_Error) {
 
 		if actual_timeout > 0 {
 			// We may have just waited some time, lets update the current time.
-			l.now = time.now()
+			l.now = time_now()
 		}
 
 		if entries_removed > 0 {

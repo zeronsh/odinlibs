@@ -31,6 +31,10 @@ Event_Loop :: struct {
 	queue: Multi_Producer_Single_Consumer,
 
 	operation_pool: pool.Pool(Operation),
+
+	// ODINLIBS: timeouts not yet due, soonest first, where the platform keeps them here rather than giving each the
+	// system as a timer of its own (see timers_push).
+	timers: [dynamic]^Operation,
 }
 
 Handle :: _Handle
@@ -204,7 +208,7 @@ Returns the current time (cached at most at the beginning of the current tick).
 */
 now :: proc() -> time.Time {
 	if _tls_event_loop == nil || _tls_event_loop.now == {} {
-		return time.now()
+		return time_now()
 	}
 	return _tls_event_loop.now
 }
@@ -486,7 +490,7 @@ exec :: proc(op: ^Operation, trigger_wake_up := true) {
 	// a timeout asked for between ticks, from the loop's thread or another, fired early by as long as since the
 	// last began.
 	if op.type == .Timeout {
-		op.timeout._from = time.now()
+		op.timeout._from = time_now()
 	}
 	if op.l == _tls_event_loop {
 		_exec(op)

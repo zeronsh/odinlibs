@@ -230,11 +230,14 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	debug("tick")
 
+	// ODINLIBS: the timeouts due, called back first (see timers_push); a tick that called any back does not wait.
+	fired := fire_timers(l)
+
 	// Execute completed operations, mostly next tick ops, also some other ops that may error before
 	// adding it to the Uring.
 	n := queue.len(l.completed)
 	if n > 0 {
-		l.now = time.now()
+		l.now = time_now()
 		for _ in 0 ..< n {
 			completed := queue.pop_front(&l.completed)
 			if completed._impl.removal == nil {
@@ -269,20 +272,22 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	// of 256 had them fire 0.7 s late at the median.
 	drain_unqueued(l)
 
-	submit_timeout := timeout
+	submit_timeout := timers_cap(l, timeout) // ODINLIBS: no longer than until the soonest timeout
 	// ZSP: nor once anything was called back above: its caller learns of what that did only once the tick returns
 	// (see compute_wait in impl_windows.odin). Upstream waited all the same.
-	if queue.len(l.completed) > 0 || n > 0 {
+	if queue.len(l.completed) > 0 || n > 0 || fired {
 		submit_timeout = 0
 	}
 
 	err := _flush_submissions(l, submit_timeout)
 	if err != nil { return General_Error(err) }
 
-	l.now = time.now()
+	l.now = time_now()
 
 	err = _flush_completions(l, false)
 	if err != nil { return General_Error(err) }
+
+	fire_timers(l) // ODINLIBS
 
 	return nil
 
@@ -502,6 +507,15 @@ _remove :: proc(target: ^Operation) {
 	assert(target != nil)
 
 	if target._impl.removal != nil {
+		return
+	}
+
+	// ODINLIBS: a timeout not yet due is the loop's, not the kernel's: taken out, and done with next tick, as a removed
+	// operation is (its callback called only if it was cancelled).
+	if target.type == .Timeout && timers_remove(target.l, target) {
+		target._impl.removal = (^Operation)(REMOVED)
+		pok, _ := queue.push_back(&target.l.completed, target)
+		ensure(pok, "completed queue allocation failure")
 		return
 	}
 
@@ -892,16 +906,25 @@ timeout_exec :: proc(op: ^Operation) {
 		return
 	}
 
-	expires := time.time_add(timeout_from(op), op.timeout.duration) // ZSP: see Timeout._from
-	op.timeout._impl.expires = ns_to_time_spec(expires._nsec)
+	// ODINLIBS: kept by the loop, not given the ring as an entry of its own, to complete and to be removed by another
+	// (see timers_push).
+	timers_remove(op.l, op) // executed again before it was due: due anew
+	op.timeout._due = time.time_add(timeout_from(op), op.timeout.duration) // ZSP: see Timeout._from
+	timers_push(op.l, op)
+}
 
-	enqueue(op, uring.timeout(
-		&op.l.ring,
-		u64(uintptr(op)),
-		&op.timeout._impl.expires,
-		0,
-		{.ABS, .REALTIME},
-	))
+// ODINLIBS: calls back the timeouts due by now; says whether it called any.
+fire_timers :: proc(l: ^Event_Loop) -> (fired: bool) {
+	now := time_now()
+	for {
+		op := timers_pop_due(l, now)
+		if op == nil {
+			return
+		}
+		l.now = now
+		handle_completed(op, -i32(linux.Errno.ETIME))
+		fired = true
+	}
 }
 
 timeout_callback :: proc(op: ^Operation, res: i32) {

@@ -346,7 +346,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Status:** no issue.
 - **Ours (marked `ODINLIBS:`):** every `wake_up` sets `wake_pending` first, sequentially consistent, and the loop takes it as it says it sleeps: either the loop sees it and does not wait, or the waker sees the loop `.Sleeping` and wakes it, as on Linux (eventfd) and macOS (EVFILT_USER), where a wake is kept until taken. A tick with nothing under way waits, for its time or a wake.
 - **Tests:** `tick_with_nothing_under_way_waits` (`tests/wait_test.odin`), which fails so without the change; the hang, by `odinlibs/async`'s tests under load. **Repro:** none yet.
-- **Known since:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`tests/timers_test.odin`) fails 2 runs in 3 when the whole suite runs at once, its timeout some 20 ms late; alone it passes, 8 runs in 8. Not yet looked into.
+- **Known since:** `loop_times_a_timeout_asked_for_from_another_thread_from_then` (`tests/timers_test.odin`) failed 2 runs in 3 when the whole suite ran at once, its timeout some 20 ms late; alone it passed, 8 runs in 8. On 2026-12-06, with the other platforms' timeouts kept in a heap (nothing of Windows' changed), the whole suite passed 4 runs in 4 on WING-PC. Not otherwise looked into.
 
 ## nbio/, all platforms: nbio.odin and every impl
 
@@ -402,6 +402,22 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Status:** no issue, but for kqueue's `target.send.err`, which upstream fixed itself in release dev-2026-12 (impl_posix.odin:1276 there), as we had.
 - **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
 - **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`nbio/nbio_linux_test.odin`).
+
+### A timer in the system for every timeout (odinlibs)
+- **Platform:** macOS and the BSDs (kqueue), Linux (io_uring); shown on macOS. Windows kept its timeouts in a tree of its own already.
+- **Symptom:** each timeout is given the system as a timer of its own: on kqueue an `EVFILT_TIMER` change, on Linux a ring entry, and another to remove it. The system serialises setting timers among all a process's threads: on an M4 Pro with twelve threads setting and deleting timers beside it, 2148 took 100 ms to set, against 1.5 to 3 ms alone, and timeouts queued after a ring's worth of others fired as much late (measured with raw kqueue calls, 2026-12-06). `loop_holds_no_timeout_for_want_of_room_in_the_ring` failed so whenever the whole of `nbio/tests` ran at once (5 runs in 5), its 100 near timeouts 18 to 23 ms late at the median, behind 2048 far ones; and odinlibs/async, which makes a timeout for every sleep and deadline, paid a system call to set each and another to take it out.
+- **Upstream:** each `timeout_exec` (impl_posix.odin:1101, impl_linux.odin).
+- **Status:** no issue.
+- **Ours (marked `ODINLIBS:`):** a loop keeps its timeouts in a heap, soonest first (`Event_Loop.timers`, `timers_*` in impl.odin; `Timeout._due` and `._slot`). Each tick calls back those due first (a tick that called any back does not wait), waits no longer than until the soonest, through the one timer a tick's wait already has (on macOS `IDENT_TICK`, `NOTE_CRITICAL`), and calls back those due after its wait. `remove` and `cancel` take a timeout out of the heap and complete it as a removed operation next tick. Timeouts linked to other operations are unchanged. 100,000 tasks of odinlibs/async each sleeping 1 ms at once took 3.1 µs a sleep, where they took 6.2 µs.
+- **Tests:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` under the whole suite on macOS (8 runs in 8, where it failed every run); `loop_fires_timeouts_in_order_and_none_removed` (`tests/timers_test.odin`), of the heap's order and removal.
+
+### The time read by a system call, on Linux (odinlibs)
+- **Platform:** Linux.
+- **Symptom:** `time.now` (core:time, time_linux.odin) calls `clock_gettime` as a system call, where libc's reads the vDSO: some 20 ns against 300 ns and more, most in a virtual machine. A loop reads the time each tick and for each timeout; in odinlibs/async a round trip through two channels under a deadline read it four times and took 1.7 to 2.4 µs, nearly all of it in `clock_gettime` (strace: 4.2 million calls for a million round trips).
+- **Upstream:** core:time, not nbio; nbio reads it through `time.now`.
+- **Status:** no issue.
+- **Ours (marked `ODINLIBS:`):** `time_now` (clock.odin, clock_linux.odin): on Linux libc's `clock_gettime` (core:sys/posix, linking libc, which Odin's runtime links already), elsewhere `time.now`. nbio reads the time only through it, and odinlibs/async does too. The round trip above takes 310 to 440 ns.
+- **Test:** none of behaviour; `async/bench` (`chan round trip, deadline`), and strace, which shows no `clock_gettime`.
 
 ## nbio/, sockets, all platforms: impl.odin, impl_posix*.odin, impl_linux.odin, impl_windows.odin
 
@@ -461,11 +477,9 @@ None of these changes upstream's behaviour, so none has a repro. Those marked `O
 
 ### Timeouts late beside many others, on a busy macOS (odinlibs)
 - **Platform:** macOS.
-- **Symptom:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` fails when the whole of `nbio/tests` runs at once: 100 timeouts of 10 ms, made beside 2048 of 10 s, fire 16 to 20 ms late at the median, where a thread sleeping meanwhile wakes 0.2 to 0.5 ms late. Run alone, or with fewer tests beside it, it passes. Seen on an M4 Pro (work-laptop, 2026-12-06), before and after odinlibs' changes alike.
-- **Upstream:** not looked into. The timers are absolute and critical (`NOTE_ABSOLUTE`, `NOTE_CRITICAL`), so neither the time of their registration nor coalescing should make them late.
-- **Status:** not known; not yet looked into.
-- **Ours:** unchanged.
-- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`tests/timers_test.odin`).
+- **Symptom:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` failed when the whole of `nbio/tests` ran at once: 100 timeouts of 10 ms, made beside 2048 of 10 s, fired 16 to 23 ms late at the median. Run one test at a time (`ODIN_TEST_THREADS=1`), the suite passed.
+- **Cause:** setting kqueue timers, which macOS serialises among a process's threads: the other tests' timers made setting the 2048 far ones take longer than the near ones had, and the near ones were set, and fired, that late.
+- **Status:** fixed by *A timer in the system for every timeout*, above.
 
 ## Elsewhere in Odin
 

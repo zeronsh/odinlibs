@@ -56,6 +56,8 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 		}
 		defer if l.err != nil { mpsc_destroy(&l.queue, l.allocator) }
 
+		l.timers = make([dynamic]^Operation, l.allocator)
+
 		if pool_err := pool.init(&l.operation_pool, "_pool_link"); pool_err != nil {
 			l.err = .Allocation_Failed
 			return l.err
@@ -63,7 +65,7 @@ _acquire_thread_event_loop :: proc() -> General_Error {
 		defer if l.err != nil { pool.destroy(&l.operation_pool) }
 
 		l.err = _init(l, allocator)
-		l.now = time.now()
+		l.now = time_now()
 	}
 
 	if l.err != nil {
@@ -96,6 +98,8 @@ _release_thread_event_loop :: proc() {
 			}
 			mpsc_destroy(&l.queue, l.allocator)
 			pool.destroy(&l.operation_pool)
+			delete(l.timers)
+			l.timers = nil
 			free(l, loop_allocator())
 			_tls_event_loop = nil
 		}
@@ -115,7 +119,7 @@ _current_thread_event_loop :: #force_inline proc(loc := #caller_location) -> (^E
 // ZSP: from when a timeout's duration counts (see Timeout._from), set each time it is executed.
 timeout_from :: proc(op: ^Operation) -> time.Time {
 	if op.timeout._from == {} {
-		op.timeout._from = op.l.now if op.l.now != {} else time.now()
+		op.timeout._from = op.l.now if op.l.now != {} else time_now()
 	}
 	return op.timeout._from
 }
@@ -354,4 +358,115 @@ constraint_bufs_to_max_rw :: proc(bufs: [][]byte) -> (constrained: [][]byte, tot
 	}
 
 	return
+}
+
+// ODINLIBS: a loop's timeouts, kept by the loop in a heap, soonest first, and waited for as one: each tick waits no
+// longer than until the soonest, and calls back those due. Each given the system as a timer of its own cost a call into
+// it, to set and again to delete, that the system serialises among all a process's threads: on a busy macOS a ring's
+// worth (2048) took 100 ms to set, and the timeouts made after them fired as late. Kept here, a timeout costs the
+// system nothing, and a loop's wait is one timer, set for the soonest.
+
+// Adds an executed timeout, due at `op.timeout._due`.
+timers_push :: proc(l: ^Event_Loop, op: ^Operation) {
+	assert(op.timeout._slot == 0)
+	_, err := append(&l.timers, op)
+	ensure(err == nil, "allocation failure")
+	op.timeout._slot = len(l.timers)
+	timers_up(l, len(l.timers) - 1)
+}
+
+// Takes a timeout out, if it is in; says whether it was.
+timers_remove :: proc(l: ^Event_Loop, op: ^Operation) -> bool {
+	slot := op.timeout._slot
+	if slot == 0 {
+		return false
+	}
+	i := slot - 1
+	assert(l.timers[i] == op)
+	last := len(l.timers) - 1
+	if i != last {
+		timers_place(l, i, l.timers[last])
+	}
+	pop(&l.timers)
+	op.timeout._slot = 0
+	if i != last {
+		timers_down(l, i)
+		timers_up(l, i)
+	}
+	return true
+}
+
+// How long until the soonest is due (0 if it is), and whether there is one.
+timers_wait :: proc(l: ^Event_Loop) -> (wait: time.Duration, ok: bool) {
+	if len(l.timers) == 0 {
+		return 0, false
+	}
+	return max(time.diff(time_now(), l.timers[0].timeout._due), 0), true
+}
+
+// The caller's wait for a tick (negative for as long as it takes), shortened to the soonest timeout's.
+timers_cap :: proc(l: ^Event_Loop, timeout: time.Duration) -> time.Duration {
+	next, ok := timers_wait(l)
+	if !ok {
+		return timeout
+	}
+	return next if timeout < 0 else min(timeout, next)
+}
+
+// Takes out the soonest if it is due by `now`.
+timers_pop_due :: proc(l: ^Event_Loop, now: time.Time) -> ^Operation {
+	if len(l.timers) == 0 || time.diff(now, l.timers[0].timeout._due) > 0 {
+		return nil
+	}
+	op := l.timers[0]
+	timers_remove(l, op)
+	return op
+}
+
+@(private="file")
+timers_place :: #force_inline proc(l: ^Event_Loop, i: int, op: ^Operation) {
+	l.timers[i] = op
+	op.timeout._slot = i + 1
+}
+
+@(private="file")
+timers_before :: #force_inline proc(a, b: ^Operation) -> bool {
+	return a.timeout._due._nsec < b.timeout._due._nsec
+}
+
+@(private="file")
+timers_up :: proc(l: ^Event_Loop, i: int) {
+	i := i
+	op := l.timers[i]
+	for i > 0 {
+		parent := (i - 1) / 2
+		if !timers_before(op, l.timers[parent]) {
+			break
+		}
+		timers_place(l, i, l.timers[parent])
+		i = parent
+	}
+	timers_place(l, i, op)
+}
+
+@(private="file")
+timers_down :: proc(l: ^Event_Loop, i: int) {
+	i := i
+	n := len(l.timers)
+	op := l.timers[i]
+	for {
+		child := 2 * i + 1
+		if child >= n {
+			break
+		}
+		if child + 1 < n && timers_before(l.timers[child + 1], l.timers[child]) {
+			child += 1
+		}
+		if !timers_before(l.timers[child], op) {
+			break
+		}
+		timers_place(l, i, l.timers[child])
+		i = child
+	}
+	timers_place(l, i, op)
 }

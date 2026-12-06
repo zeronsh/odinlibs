@@ -160,10 +160,14 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 @(private="package")
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	debug("tick")
+	timeout := timeout
+
+	// ODINLIBS: the timeouts due, called back first (see timers_push); a tick that called any back does not wait.
+	fired := fire_timers(l)
 
 	n := queue.len(l.completed)
 	if n > 0 {
-		l.now = time.now()
+		l.now = time_now()
 		debug("processing", n, "already completed")
 
 		for _ in 0 ..< n {
@@ -192,7 +196,8 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 	// ODINLIBS: with nothing given kqueue, as well: the wait is then for a wake_up, or the time. Upstream returned at
 	// once, where the other platforms wait, as `tick` says it does: a loop with only wake_up to wait for, as each of
 	// odinlibs/async's whose tasks all wait on one another, spun through it.
-	if queue.len(l.completed) == 0 && n == 0 {
+	if queue.len(l.completed) == 0 && n == 0 && !fired {
+		timeout = timers_cap(l, timeout) // ODINLIBS: no longer than until the soonest timeout
 		if timeout > 0 && ODIN_OS == .Darwin && len(l.pending) < cap(l.pending) {
 			// ZSP: on macOS the wait for a time is a timer's, one that fires when due (TIMER_PRECISE), set with the
 			// changes this kevent call gives: kevent's own timeout is coalesced with others' as the system likes,
@@ -260,10 +265,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 			append(&l.pending, queue.pop_front(&l.overflow))
 		}
 
-		l.now = time.now()
+		l.now = time_now()
 
 		handle_results(l, results)
 		release_retired(l)
+		fire_timers(l) // ODINLIBS
 
 		if wait == &no_wait && wait != ts_pointer && len(results) == 0 {
 			continue // all given that was held, or the rest of it: and now the wait, if there is still something to give
@@ -541,6 +547,15 @@ _remove :: proc(target: ^Operation) {
 
 	if .Removed in target._impl.flags {
 		debug("already removed")
+		return
+	}
+
+	// ODINLIBS: a timeout not yet due is the loop's, not kqueue's: taken out, and done with next tick, as a removed
+	// operation is (its callback called only if it was cancelled).
+	if target.type == .Timeout && timers_remove(target.l, target) {
+		target._impl.flags += {.Removed, .Done}
+		_, err := queue.push_back(&target.l.completed, target)
+		ensure(err == nil, "allocation failure")
 		return
 	}
 
@@ -1383,25 +1398,31 @@ write_exec :: proc(op: ^Operation) -> Op_Result {
 timeout_exec :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Timeout)
 
+	timers_remove(op.l, op) // ODINLIBS: executed again before it was due: due anew
+
 	if op.timeout.duration <= 0 {
 		return .Done
 	}
 
-	op.l.submitted[Queue_Identifier{ ident = uintptr(op), filter = .Timer }] = op
-
-	op._impl.flags += {.For_Kernel}
-
-	append_pending(op.l, kq.KEvent {
-		ident  = uintptr(op),
-		filter = .Timer,
-		flags  = {.Add, .Enable, .One_Shot},
-		fflags = {
-			timer = kq.TIMER_FLAGS_NSECONDS + {.Absolute} + TIMER_PRECISE,
-		},
-		data  = timeout_from(op)._nsec + i64(op.timeout.duration), // ZSP: see Timeout._from
-		udata = op,
-	})
+	// ODINLIBS: kept by the loop, not given kqueue as a timer of its own (see timers_push).
+	op.timeout._due = time.time_add(timeout_from(op), op.timeout.duration) // ZSP: see Timeout._from
+	timers_push(op.l, op)
 	return .Pending
+}
+
+// ODINLIBS: calls back the timeouts due by now; says whether it called any.
+fire_timers :: proc(l: ^Event_Loop) -> (fired: bool) {
+	now := time_now()
+	for {
+		op := timers_pop_due(l, now)
+		if op == nil {
+			return
+		}
+		l.now = now
+		op._impl.flags += {.Done}
+		handle_completed(op)
+		fired = true
+	}
 }
 
 open_exec :: proc(op: ^Operation) {

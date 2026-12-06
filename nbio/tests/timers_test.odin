@@ -729,3 +729,66 @@ loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	testing.expectf(t, took >= 95 * time.Millisecond, "100 ms wait after full-pending tick ended after %v", took)
 }
 
+
+// Timeouts made in no order, some removed and some made again before they are due, fire in the order they are due,
+// each once, and none removed fires: the loop keeps them in order, and finds each it is asked to take out wherever it
+// is among the rest.
+@(test)
+loop_fires_timeouts_in_order_and_none_removed :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	N :: 600
+	Fired :: struct {
+		order:   [dynamic]int,
+		removed: [N]bool,
+		bad:     int, // a removed one called back
+	}
+	f: Fired
+	f.order = make([dynamic]int, 0, N, context.temp_allocator)
+	ops: [N]^nbio.Operation
+	dues: [N]time.Duration
+	for i in 0 ..< N {
+		dues[i] = time.Duration(rand.int_max(60) + 5) * time.Millisecond
+		ops[i] = nbio.timeout_poly2(dues[i], &f, i, proc(_: ^nbio.Operation, f: ^Fired, i: int) {
+			if f.removed[i] {
+				f.bad += 1
+			}
+			append(&f.order, i)
+		})
+	}
+	// Every third taken out; every fifth of the rest made again, for twice as long, from now.
+	again: [dynamic]int
+	again.allocator = context.temp_allocator
+	for i in 0 ..< N {
+		if i % 3 == 0 {
+			f.removed[i] = true
+			nbio.remove(ops[i])
+		} else if i % 5 == 0 {
+			nbio.remove(ops[i])
+			f.removed[i] = true
+			append(&again, i)
+		}
+	}
+	for i in again {
+		j := i
+		dues[j] *= 2
+		nbio.timeout_poly2(dues[j], &f, N + j, proc(_: ^nbio.Operation, f: ^Fired, i: int) {append(&f.order, i)})
+	}
+	expected := N - N / 3 // all but every third: those made again fire once, as themselves
+	for begin := time.tick_now(); len(f.order) < expected && time.tick_since(begin) < 5 * time.Second; {
+		testing.expect(t, nbio.tick(50 * time.Millisecond) == nil)
+	}
+	testing.expect_value(t, f.bad, 0)
+	testing.expect_value(t, len(f.order), expected)
+	// In the order they were due: each no sooner than the one before (a made-again one counts from its own making,
+	// later than the rest's, by at most the time the removals took).
+	due_of :: proc(dues: [N]time.Duration, k: int) -> time.Duration {return dues[k % N]}
+	out_of_order := 0
+	for k in 1 ..< len(f.order) {
+		if due_of(dues, f.order[k]) + 2 * time.Millisecond < due_of(dues, f.order[k - 1]) {
+			out_of_order += 1
+		}
+	}
+	testing.expectf(t, out_of_order == 0, "%d timeouts fired before one due sooner", out_of_order)
+}

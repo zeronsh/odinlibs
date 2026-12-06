@@ -1367,6 +1367,11 @@ Timeout :: struct {
 	// executing it again (on Linux, one held for want of room in the ring). Private.
 	_from:    time.Time `fmt:"-"`,
 
+	// ODINLIBS: when it is due, and its place in its loop's heap of timeouts (one past it; 0 while in none), where a
+	// platform keeps them so (see timers_push). Private.
+	_due:     time.Time `fmt:"-"`,
+	_slot:    int `fmt:"-"`,
+
 	// Implementation specifics, private.
 	_impl:    _Timeout `fmt:"-"`,
 }

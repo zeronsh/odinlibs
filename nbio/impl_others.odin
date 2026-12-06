@@ -99,7 +99,7 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 }
 
 __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
-	l.now = time.now()
+	l.now = time_now()
 
 	for op in queue.pop_front_safe(&l.completed) {
 		if !op._impl.removed {
