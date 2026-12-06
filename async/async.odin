@@ -140,6 +140,15 @@ in_task :: proc() -> bool {
 	return current_task() != nil
 }
 
+// Who the caller is, for "is this the one that ...": its task, unique among tasks running (an even number), or off a
+// task its thread (odd). Never 0. Use it, not the thread's id, to tell tasks apart: tasks share threads.
+caller_id :: proc() -> uintptr {
+	if t := current_task(); t != nil {
+		return uintptr(t)
+	}
+	return uintptr(sync.current_thread_id()) << 1 | 1
+}
+
 // Starts a task under the current one; off a task, under the root of the runtime given, or of the latest `run`.
 @(private)
 spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Runtime = nil) -> bool {

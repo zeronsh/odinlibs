@@ -62,12 +62,12 @@ mutex_guard :: proc(m: ^Mutex) -> bool {
 // it.
 Recursive_Mutex :: struct {
 	mutex: Mutex,
-	owner: uintptr, // its holder (recursive_holder), or 0
+	owner: uintptr, // its holder (caller_id), or 0
 	depth: int,
 }
 
 recursive_mutex_lock :: proc(m: ^Recursive_Mutex) {
-	me := recursive_holder()
+	me := caller_id()
 	if sync.atomic_load(&m.owner) == me {
 		m.depth += 1
 		return
@@ -78,7 +78,7 @@ recursive_mutex_lock :: proc(m: ^Recursive_Mutex) {
 }
 
 recursive_mutex_try_lock :: proc(m: ^Recursive_Mutex) -> bool {
-	me := recursive_holder()
+	me := caller_id()
 	if sync.atomic_load(&m.owner) == me {
 		m.depth += 1
 		return true
@@ -106,14 +106,6 @@ recursive_mutex_guard :: proc(m: ^Recursive_Mutex) -> bool {
 	return true
 }
 
-// Who holds a Recursive_Mutex: the task, by its address (even), or off a task the thread, by its id (made odd).
-@(private = "file")
-recursive_holder :: proc() -> uintptr {
-	if t := current_task(); t != nil {
-		return uintptr(t)
-	}
-	return uintptr(sync.current_thread_id()) << 1 | 1
-}
 
 // A reader-writer lock: many hold it shared, or one alone. Handed over in the order it was waited for, so a writer
 // waiting holds back readers that come after it, and neither starves.
