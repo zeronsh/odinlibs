@@ -51,6 +51,32 @@ run_0_0 :: proc(p: proc(), loc := #caller_location) -> Error {
 	return err
 }
 
+blocking_0_0 :: proc(p: proc()) -> Error {
+	if current_task() == nil {
+		p()
+		return nil
+	}
+	Payload :: struct {
+		p: proc(),
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p()
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
+}
+
 @(private)
 prepare_0_1 :: proc(p: proc() -> $R) -> ^Task_Impl {
 	Payload :: struct {
@@ -100,6 +126,33 @@ run_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> (R, Error) {
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_0_1 :: proc(p: proc() -> $R) -> (R, Error) {
+	if current_task() == nil {
+		return p(), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc() -> R,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p()
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -154,6 +207,34 @@ run_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> (R1, R2, Er
 	return result.first, result.second, err
 }
 
+blocking_0_2 :: proc(p: proc() -> ($R1, $R2)) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p()
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc() -> (R1, R2),
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p()
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_1_0 :: proc(p: proc($A1), a1: A1) -> ^Task_Impl {
 	Payload :: struct {
@@ -203,6 +284,33 @@ run_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Error {
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_1_0 :: proc(p: proc($A1), a1: A1) -> Error {
+	if current_task() == nil {
+		p(a1)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1),
+		a1: A1,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -255,6 +363,34 @@ run_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> (R, Erro
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_1_1 :: proc(p: proc($A1) -> $R, a1: A1) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1) -> R,
+		a1: A1,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -310,6 +446,35 @@ run_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> 
 	return result.first, result.second, err
 }
 
+blocking_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1) -> (R1, R2),
+		a1: A1,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2) -> ^Task_Impl {
 	Payload :: struct {
@@ -360,6 +525,34 @@ run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> E
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2) -> Error {
+	if current_task() == nil {
+		p(a1, a2)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1, A2),
+		a1: A1,
+		a2: A2,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1, pl.a2)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -413,6 +606,35 @@ run_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1, a2), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1, A2) -> R,
+		a1: A1,
+		a2: A2,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1, pl.a2)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -469,6 +691,36 @@ run_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_
 	return result.first, result.second, err
 }
 
+blocking_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1, a2)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1, A2) -> (R1, R2),
+		a1: A1,
+		a2: A2,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1, pl.a2)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3) -> ^Task_Impl {
 	Payload :: struct {
@@ -520,6 +772,35 @@ run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_l
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3) -> Error {
+	if current_task() == nil {
+		p(a1, a2, a3)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1, A2, A3),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1, pl.a2, pl.a3)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -574,6 +855,36 @@ run_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #ca
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1, a2, a3), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1, A2, A3) -> R,
+		a1: A1,
+		a2: A2,
+		a3: A3,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1, pl.a2, pl.a3)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -631,6 +942,37 @@ run_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, lo
 	return result.first, result.second, err
 }
 
+blocking_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1, a2, a3)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1, A2, A3) -> (R1, R2),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1, pl.a2, pl.a3)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4) -> ^Task_Impl {
 	Payload :: struct {
@@ -683,6 +1025,36 @@ run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4) -> Error {
+	if current_task() == nil {
+		p(a1, a2, a3, a4)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1, A2, A3, A4),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1, pl.a2, pl.a3, pl.a4)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -738,6 +1110,37 @@ run_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1, a2, a3, a4), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1, A2, A3, A4) -> R,
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1, pl.a2, pl.a3, pl.a4)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -796,6 +1199,38 @@ run_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A
 	return result.first, result.second, err
 }
 
+blocking_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1, a2, a3, a4)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1, A2, A3, A4) -> (R1, R2),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1, pl.a2, pl.a3, pl.a4)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> ^Task_Impl {
 	Payload :: struct {
@@ -849,6 +1284,37 @@ run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> Error {
+	if current_task() == nil {
+		p(a1, a2, a3, a4, a5)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1, A2, A3, A4, A5),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -905,6 +1371,38 @@ run_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, 
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1, a2, a3, a4, a5), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1, A2, A3, A4, A5) -> R,
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -964,6 +1462,39 @@ run_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, 
 	return result.first, result.second, err
 }
 
+blocking_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1, a2, a3, a4, a5)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1, A2, A3, A4, A5) -> (R1, R2),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 @(private)
 prepare_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> ^Task_Impl {
 	Payload :: struct {
@@ -1018,6 +1549,38 @@ run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a
 	task_release(t)
 	runtime_end(&rt)
 	return err
+}
+
+blocking_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> Error {
+	if current_task() == nil {
+		p(a1, a2, a3, a4, a5, a6)
+		return nil
+	}
+	Payload :: struct {
+		p: proc(A1, A2, A3, A4, A5, A6),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+		a6: A6,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5, a6 = a6}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5, pl.a6)
+	}
+	if err := blocking_wait(job); err != nil {
+		return err
+	}
+	blocking_free(job)
+	return nil
 }
 
 @(private)
@@ -1075,6 +1638,39 @@ run_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3:
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
+}
+
+blocking_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> (R, Error) {
+	if current_task() == nil {
+		return p(a1, a2, a3, a4, a5, a6), nil
+	}
+	Payload :: struct {
+		r: R,
+		p: proc(A1, A2, A3, A4, A5, A6) -> R,
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+		a6: A6,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5, a6 = a6}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r = pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5, pl.a6)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result, nil
 }
 
 @(private)
@@ -1135,6 +1731,40 @@ run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2:
 	return result.first, result.second, err
 }
 
+blocking_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6) -> (R1, R2, Error) {
+	if current_task() == nil {
+		r1, r2 := p(a1, a2, a3, a4, a5, a6)
+		return r1, r2, nil
+	}
+	Payload :: struct {
+		r: Pair(R1, R2),
+		p: proc(A1, A2, A3, A4, A5, A6) -> (R1, R2),
+		a1: A1,
+		a2: A2,
+		a3: A3,
+		a4: A4,
+		a5: A5,
+		a6: A6,
+	}
+	job := blocking_alloc(size_of(Payload), align_of(Payload))
+	if job == nil {
+		err := Error.Out_Of_Memory
+		return {}, {}, err
+	}
+	pl := (^Payload)(job.payload)
+	pl^ = {p = p, a1 = a1, a2 = a2, a3 = a3, a4 = a4, a5 = a5, a6 = a6}
+	job.call = proc(job: ^Blocking_Job) {
+		pl := (^Payload)(job.payload)
+		pl.r.first, pl.r.second = pl.p(pl.a1, pl.a2, pl.a3, pl.a4, pl.a5, pl.a6)
+	}
+	if err := blocking_wait(job); err != nil {
+		return {}, {}, err
+	}
+	result := pl.r
+	blocking_free(job)
+	return result.first, result.second, nil
+}
+
 // Starts `p(args..)` as a task, a child of the current one (or of the runtime's root, off a task), and returns its
 // handle. The task starts with the caller's `context` and deadline. Its parent is not done until it is.
 // It is the zero handle, which `await` says .Out_Of_Memory or .Not_Running of, if it could not be started.
@@ -1188,4 +1818,34 @@ run :: proc{
 	run_6_0,
 	run_6_1,
 	run_6_2,
+}
+
+
+// Runs `p(args..)` on the blocking pool, a plain thread, and suspends the task until it returns, with its results: for
+// C libraries that block and long CPU work, which would hold up every task on the loop. Off a task, calls `p` there.
+// Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end
+// if it has started, as a thread cannot be stopped safely, and its results are dropped. `p` runs with the caller's
+// context but for its temp allocator; async calls in it block that thread.
+blocking :: proc{
+	blocking_0_0,
+	blocking_0_1,
+	blocking_0_2,
+	blocking_1_0,
+	blocking_1_1,
+	blocking_1_2,
+	blocking_2_0,
+	blocking_2_1,
+	blocking_2_2,
+	blocking_3_0,
+	blocking_3_1,
+	blocking_3_2,
+	blocking_4_0,
+	blocking_4_1,
+	blocking_4_2,
+	blocking_5_0,
+	blocking_5_1,
+	blocking_5_2,
+	blocking_6_0,
+	blocking_6_1,
+	blocking_6_2,
 }

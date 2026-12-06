@@ -93,7 +93,7 @@ The whole surface:
 | `timeout(d)`, `deadline(t)` | tighten the current task's deadline until the end of the enclosing scope |
 | `shield()` | no cancellation until the end of the enclosing scope (for cleanup) |
 | `cancelled() -> bool`, `check() -> Error` | for long CPU loops |
-| `blocking(p, args..) -> R` | run `p` on the blocking pool (C libraries that block, CPU work) |
+| `blocking(p, args..) -> (R, Error)` | run `p` on the blocking pool (C libraries that block, CPU work) |
 | I/O | every nbio operation as a call that suspends: `accept`, `dial`, `recv`, `send`, `read`, `write`, `open`, `stat`, `close`, `poll`, `sendfile`, `read_entire_file` |
 | sync | `Mutex`, `RW_Mutex`, `Cond`, `Sema`, `Wait_Group`, `Once`, `Event`, `Chan(T)` with `select` |
 
@@ -218,10 +218,15 @@ past a deadline. A deadline is the task's own, as everywhere (`timeout`); `try_s
 
 ## Blocking work
 
-`blocking(p, args..)` runs `p` on a pool of plain threads (grown on demand, shrunk when idle) and suspends the task
-until it returns. It is for C libraries that block (curl's easy interface, SQLite) and long CPU work. A cancelled
-task stops waiting for it at once, but the thread runs `p` to its end, because a thread cannot be stopped safely,
-and its result is dropped.
+`blocking(p, args..)` runs `p` on a pool of plain threads and suspends the task until it returns, with its results
+and an `Error`. It is for C libraries that block (curl's easy interface, SQLite) and long CPU work. The pool is the
+process's, outliving any one `run`: a thread is started when a job is queued and none is idle to take it, up to
+`blocking_options.max_threads` (512), and ends once idle for `idle_timeout` (10 s). The job, its arguments and room
+for its results are one heap allocation, outside the task's stack, so that a task may leave it: a cancelled task
+stops waiting at once, but the thread runs `p` to its end, because a thread cannot be stopped safely, and its result
+is dropped; a job left before it started is not run at all. Who frees the job is settled by one atomic state
+(queued, running, done, abandoned): the task once done, the worker once abandoned. `p` runs with the caller's
+context but its own temp allocator, and async calls in it block its thread. Off a task, `blocking` calls `p` there.
 
 ## Testing
 
@@ -243,7 +248,7 @@ and its result is dropped.
    (Done.)
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
 5. Sync primitives and channels. (Done.)
-6. The blocking pool.
+6. The blocking pool. (Done.)
 7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
    started this).
