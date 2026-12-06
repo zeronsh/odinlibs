@@ -27,6 +27,7 @@ Wait :: struct {
 	data:      rawptr,
 	reason:    Error, // the waker's, set before the task is made ready
 	timer:     ^nbio.Operation, // the deadline's, while it may still fire
+	what:      string, // what it waits on, for a deadlock's report
 }
 
 @(private)
@@ -67,6 +68,7 @@ Task_Impl :: struct {
 	payload_size:   int,
 	inline:         [INLINE_PAYLOAD]byte `fmt:"-"`,
 	name:           string,
+	started_at:     runtime.Source_Code_Location, // where `go` (or `run`) was called
 	err:            Error, // why it ended without its result, if it did
 }
 
@@ -246,15 +248,15 @@ task_unlink :: proc(parent, child: ^Task_Impl) {
 
 // Cancels a task and every task under it. Each is interrupted where it waits, at its loop.
 @(private)
-task_cancel :: proc(t: ^Task_Impl, generation: u32) {
+task_cancel :: proc(t: ^Task_Impl, generation: u32, reason := Error.Cancelled) {
 	if sync.atomic_exchange(&t.cancelled, true) {
 		return // and so were its children, by whoever did
 	}
-	interrupt_task(t, generation, .Cancelled)
+	interrupt_task(t, generation, reason)
 	// A child in the list is alive while the lock is held: whoever frees one unlinks it under the lock first.
 	sync.atomic_mutex_lock(&t.mutex)
 	for child := t.first_child; child != nil; child = child.next_sibling {
-		task_cancel(child, child.generation)
+		task_cancel(child, child.generation, reason)
 	}
 	sync.atomic_mutex_unlock(&t.mutex)
 }

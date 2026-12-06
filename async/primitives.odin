@@ -23,7 +23,7 @@ mutex_lock :: proc(m: ^Mutex) {
 		return
 	}
 	w: Waiter
-	wait_prepare(&m.queue, &w, cancellable = false)
+	wait_prepare(&m.queue, &w, cancellable = false, what = "Mutex")
 	sync.atomic_mutex_unlock(&m.queue.mutex)
 	wait_sleep(&w, cancellable = false) // woken holding it: the unlocker handed it over
 }
@@ -73,7 +73,7 @@ rw_mutex_lock :: proc(rw: ^RW_Mutex) {
 		return
 	}
 	w: Waiter
-	wait_prepare(&rw.queue, &w, cancellable = false)
+	wait_prepare(&rw.queue, &w, cancellable = false, what = "RW_Mutex")
 	sync.atomic_mutex_unlock(&rw.queue.mutex)
 	wait_sleep(&w, cancellable = false) // woken holding it
 }
@@ -106,7 +106,7 @@ rw_mutex_shared_lock :: proc(rw: ^RW_Mutex) {
 	}
 	w: Waiter
 	w.shared = true
-	wait_prepare(&rw.queue, &w, cancellable = false)
+	wait_prepare(&rw.queue, &w, cancellable = false, what = "RW_Mutex (shared)")
 	sync.atomic_mutex_unlock(&rw.queue.mutex)
 	wait_sleep(&w, cancellable = false)
 }
@@ -175,7 +175,7 @@ Cond :: struct {
 cond_wait :: proc(c: ^Cond, m: ^Mutex) -> Error {
 	w: Waiter
 	sync.atomic_mutex_lock(&c.queue.mutex)
-	wait_prepare(&c.queue, &w)
+	wait_prepare(&c.queue, &w, what = "Cond")
 	sync.atomic_mutex_unlock(&c.queue.mutex)
 	mutex_unlock(m)
 	err := wait_sleep(&w)
@@ -213,7 +213,7 @@ sema_wait :: proc(s: ^Sema) -> Error {
 		return nil
 	}
 	w: Waiter
-	wait_prepare(&s.queue, &w)
+	wait_prepare(&s.queue, &w, what = "Sema")
 	sync.atomic_mutex_unlock(&s.queue.mutex)
 	return wait_sleep(&w) // woken: given one by sema_post
 }
@@ -265,7 +265,7 @@ wait_group_wait :: proc(wg: ^Wait_Group) -> Error {
 		return nil
 	}
 	w: Waiter
-	wait_prepare(&wg.queue, &w)
+	wait_prepare(&wg.queue, &w, what = "Wait_Group")
 	sync.atomic_mutex_unlock(&wg.queue.mutex)
 	return wait_sleep(&w)
 }
@@ -303,7 +303,7 @@ event_wait :: proc(e: ^Event) -> Error {
 		return nil
 	}
 	w: Waiter
-	wait_prepare(&e.queue, &w)
+	wait_prepare(&e.queue, &w, what = "Event")
 	sync.atomic_mutex_unlock(&e.queue.mutex)
 	return wait_sleep(&w)
 }
@@ -403,7 +403,7 @@ Waiter :: struct {
 // go of: from then a waker may take it, and its wake is not lost. Then the caller lets go of the lock (and of
 // whatever else it lets go of for the wait, as a Cond its mutex), and calls wait_sleep.
 @(private)
-wait_prepare :: proc(q: ^Wait_Queue, waiter: ^Waiter, cancellable := true) {
+wait_prepare :: proc(q: ^Wait_Queue, waiter: ^Waiter, cancellable := true, what := "") {
 	// On the caller's stack, and queued: taken off by a waker or an interruption before wait_sleep returns.
 	w := (^Waiter)(rawptr(waiter))
 	w.queue = q
@@ -416,7 +416,7 @@ wait_prepare :: proc(q: ^Wait_Queue, waiter: ^Waiter, cancellable := true) {
 	q.tail = w
 	w.task = current_task()
 	if w.task != nil {
-		park_begin(w.task, wait_interrupt if cancellable else wait_no_interrupt, w)
+		park_begin(w.task, wait_interrupt if cancellable else wait_no_interrupt, w, what)
 	}
 }
 

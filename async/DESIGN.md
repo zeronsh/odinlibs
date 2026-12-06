@@ -84,7 +84,7 @@ The whole surface:
 
 | | |
 |---|---|
-| `run(p, args..)` | start the runtime, run `p` as the root task, return when every task has finished |
+| `run(p, args.., opts = {})` | start a runtime (`Options`: loops, deadlock policy), run `p` as the root task, return when every task has finished |
 | `go(p, args..) -> Task(R)` | start `p(args..)` as a child of the current task |
 | `await(t) -> (R, Error)` | wait for a task and take its result |
 | `cancel(t)` | cancel a task and its children |
@@ -132,12 +132,21 @@ fixed set of registers is saved on every switch.
 - Windows: the Fiber API (`CreateFiberEx`, `SwitchToFiber`), which keeps the TEB's stack bounds, SEH and stack
   probes right. It is a few nanoseconds slower and is the only correct choice there.
 
-**Stacks** are reserved, not committed: 1 MiB of address space by default, with a guard page below, and the OS
-commits pages as they are touched, so an idle task costs a page or two of memory. Freed stacks go to a per-loop
-pool. Above a high-water mark, pooled stacks are given back to the OS with `madvise(MADV_FREE)` (Linux, macOS) or
-`VirtualFree(MEM_DECOMMIT)`. A `SIGSEGV`/`SIGBUS` handler on an alternate signal stack (a vectored handler on
-Windows) recognises a fault in a guard page and dies with "task stack overflow" and the task's name and stack size,
-not a bare segfault.
+**Stacks** are reserved, not committed: 1 MiB of address space by default, with a guard below of 64 KiB that is
+never mapped (wide enough that a frame larger than a page, which steps over what it does not touch, still lands in
+it), and the OS commits pages as they are touched, so an idle task costs a page or two of memory. Freed stacks go to
+a per-loop pool of up to 1024. The 64 most recently pooled keep their memory; a stack pooled past those gives back
+what it used (`madvise`: `MADV_DONTNEED` on Linux, at once, so that the memory is seen to go, as Go does since 1.16; `MADV_FREE` on the BSDs; `MADV_FREE_REUSABLE` on macOS, which is accounted at once) and keeps its address
+space, so a burst of deep tasks does not leave its memory behind. On Windows, where a fiber's stack is the system's,
+fibers past the pool are deleted and nothing finer is done.
+
+**Overflow.** A `SIGSEGV`/`SIGBUS` handler, installed once by the first `run` and run on an alternate signal stack
+that each loop's thread is given (the faulting stack has no room left), looks at whether the fault is in the running
+task's guard. If it is, it writes "async: task stack overflow: the task started at file(line), overran its stack of
+N KiB" with nothing but `write`, and aborts. Any other fault goes to the handler that was there before, or to the
+system's default, as if ours were not there. On Windows a vectored handler does the same for
+`EXCEPTION_STACK_OVERFLOW` raised on a loop's thread while a task runs. Tested by building and running a program
+that overflows (`tests/overflow`), and one that faults otherwise.
 
 ## Scheduling
 
@@ -163,8 +172,16 @@ calls `park_begin` under the lock its waker takes it by, and suspends after the 
 wake that comes in between finds it waiting, makes it ready, and it is resumed once it has suspended, by its own
 loop. Saying it waits only once it parks lost such wakes: the waker found it running, and it slept for good.
 
-**Deadlock.** When every loop is idle, no I/O or timer is pending and tasks are still waiting, they can never wake:
-`run` reports which tasks wait on what, and returns `.Deadlock`, instead of hanging.
+**Deadlock.** When every loop sleeps, nothing is under way that could wake a task (no nbio operation, timer or
+deadline on any loop, no blocking call, nothing queued) and tasks still wait, nothing in the runtime can wake them.
+A thread outside it still might (a plain thread may send on a channel, unlock a mutex, or cancel a task), and the
+runtime cannot know that, so a stall is called a deadlock only once it has lasted `opts.deadlock_after` (1 s) with
+no task run meanwhile, and by default (`.Report`) it is only logged, once, through `context.logger`: which tasks wait
+(by where they were started) on what (`chan_recv`, `Mutex`, `await`...), and the runtime goes on waiting. `.Fail`
+logs it as an error and interrupts every waiting task with `.Deadlock`, and `run` returns `.Deadlock`; waits that
+cannot be interrupted (locks) leave the stall as it was, and when it is found again the runtime panics with the
+report, as nothing else could end it. `.Ignore` does neither. The last loop to sleep looks for a stall, sleeping
+only until one would have lasted long enough; it costs nothing while any task runs.
 
 ## I/O and cancellation
 
@@ -249,6 +266,6 @@ context but its own temp allocator, and async calls in it block its thread. Off 
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
 5. Sync primitives and channels. (Done.)
 6. The blocking pool. (Done.)
-7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.
+7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Deadlock reports, the overflow handler and giving back pooled stacks done.)
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
    started this).

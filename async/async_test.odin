@@ -223,8 +223,6 @@ run_inside_a_task_calls_through :: proc(t: ^testing.T) {
 loops_share_the_work :: proc(t: ^testing.T) {
 	@(static) seen: [16]int
 	seen = {}
-	options.loops = 4
-	defer options.loops = 0
 	err := run(proc() {
 		// The other loops' threads started first: where a thread takes a while to start (Windows), this one would
 		// otherwise have started every task before they were up, and none would be left to steal.
@@ -238,7 +236,7 @@ loops_share_the_work :: proc(t: ^testing.T) {
 				sync.atomic_add(&seen[tl_loop.index], 1)
 			})
 		}
-	})
+	}, opts = {loops = 4})
 	testing.expect_value(t, err, Error.None)
 	total, used := 0, 0
 	for n in seen {

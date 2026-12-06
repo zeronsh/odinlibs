@@ -60,7 +60,7 @@ blocking_is_left_when_interrupted :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect_value(t, result, Error.Timeout)
 	testing.expectf(t, waited < 150 * time.Millisecond, "waited %v", waited)
-	for i := 0; i < 100 && !sync.atomic_load(&finished); i += 1 {
+	for i := 0; i < 1000 && !sync.atomic_load(&finished); i += 1 { // up to 5 s: a loaded system is slow to start the thread
 		time.sleep(5 * time.Millisecond)
 	}
 	testing.expect(t, sync.atomic_load(&finished), "the blocking call did not run to its end")

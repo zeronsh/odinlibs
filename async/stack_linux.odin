@@ -8,12 +8,12 @@ import "core:sys/posix"
 // do not exhaust a strictly accounted system.
 @(private)
 stack_make :: proc(size: int) -> (s: Stack, ok: bool) {
-	total := round_to_pages(size) + page_size()
+	total := round_to_pages(size) + guard_size()
 	base, errno := linux.mmap(0, uint(total), {.READ, .WRITE}, {.PRIVATE, .ANONYMOUS, .NORESERVE, .STACK})
 	if errno != .NONE {
 		return
 	}
-	if linux.mprotect(base, uint(page_size()), {}) != .NONE {
+	if linux.mprotect(base, uint(guard_size()), {}) != .NONE {
 		linux.munmap(base, uint(total))
 		return
 	}
@@ -25,13 +25,14 @@ stack_free :: proc(s: Stack) {
 	linux.munmap(s.base, uint(s.size))
 }
 
-// Gives back to the system the memory a stack has used, keeping the stack: it reads as zeros, or as it was, when
-// next used, which a new fiber does not care about.
+// Gives back to the system the memory a stack has used below `below` (page aligned), keeping the stack: it reads as
+// zeros when next used. At once (MADV_DONTNEED), not lazily (MADV_FREE): memory given back lazily is still counted as
+// the process's until the system is short of it, which misleads whoever watches it, and limits by it.
 @(private)
-stack_forget :: proc(s: Stack) {
-	above := s.base[page_size():]
-	if linux.madvise(above, uint(s.size - page_size()), .FREE) != .NONE {
-		linux.madvise(above, uint(s.size - page_size()), .DONTNEED)
+stack_forget :: proc(s: Stack, below: uintptr) {
+	from := uintptr(s.base) + uintptr(guard_size())
+	if below > from {
+		linux.madvise(rawptr(from), uint(below - from), .DONTNEED)
 	}
 }
 

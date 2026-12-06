@@ -31,6 +31,10 @@ fiber_free :: proc(f: ^Fiber) {
 	f^ = {}
 }
 
+// The system's fibers' stacks are the system's: one is decommitted only by deleting the fiber.
+@(private)
+fiber_forget :: proc(f: ^Fiber) {}
+
 @(private)
 fiber_of_thread :: proc(f: ^Fiber) -> bool {
 	f^ = {}

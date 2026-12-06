@@ -40,6 +40,15 @@ fiber_free :: proc(f: ^Fiber) {
 	f^ = {}
 }
 
+// Gives back to the system the memory a free fiber's stack has used, keeping the stack. Only below where it was left:
+// a pooled fiber is not empty, but suspended in task_fiber_main, whose frame (and the address it resumes at) is at
+// the top, and must be there when the fiber is next switched to.
+@(private)
+fiber_forget :: proc(f: ^Fiber) {
+	live := uintptr(f.sp) - 256 // and the red zone below the stack pointer, with room to spare
+	stack_forget(f.stack, live &~ uintptr(page_size() - 1))
+}
+
 // Makes the calling thread's own stack a fiber, to switch from and back to.
 @(private)
 fiber_of_thread :: proc(f: ^Fiber) -> bool {

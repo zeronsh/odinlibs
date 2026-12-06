@@ -6,12 +6,12 @@ import "core:sys/posix"
 
 @(private)
 stack_make :: proc(size: int) -> (s: Stack, ok: bool) {
-	total := round_to_pages(size) + page_size()
+	total := round_to_pages(size) + guard_size()
 	base := posix.mmap(nil, c.size_t(total), {.READ, .WRITE}, {.PRIVATE, .ANONYMOUS})
 	if base == posix.MAP_FAILED {
 		return
 	}
-	if posix.mprotect(base, c.size_t(page_size()), {}) != .OK {
+	if posix.mprotect(base, c.size_t(guard_size()), {}) != .OK {
 		posix.munmap(base, c.size_t(total))
 		return
 	}
@@ -23,10 +23,13 @@ stack_free :: proc(s: Stack) {
 	posix.munmap(s.base, c.size_t(s.size))
 }
 
-// Gives back to the system the memory a stack has used, keeping the stack.
+// Gives back to the system the memory a stack has used below `below` (page aligned), keeping the stack.
 @(private)
-stack_forget :: proc(s: Stack) {
-	_ = madvise(s.base[page_size():], c.size_t(s.size - page_size()), MADV_FORGET)
+stack_forget :: proc(s: Stack, below: uintptr) {
+	from := uintptr(s.base) + uintptr(guard_size())
+	if below > from {
+		_ = madvise(rawptr(from), c.size_t(below - from), MADV_FORGET)
+	}
 }
 
 when ODIN_OS == .Darwin {

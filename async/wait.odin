@@ -32,8 +32,8 @@ current_task :: #force_inline proc "contextless" () -> ^Task_Impl {
 // Only one wake takes: the first. On a wake that was not the one it registered for, the caller takes itself back from
 // whatever it registered with.
 @(private)
-park :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil, use_deadline := true) -> Error {
-	park_begin(t, interrupt, data)
+park :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil, use_deadline := true, what := "") -> Error {
+	park_begin(t, interrupt, data, what)
 	return park_end(t, use_deadline)
 }
 
@@ -42,8 +42,8 @@ park :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake
 // comes while the task still runs, when it would find it not waiting and be lost. A wake that comes before park_end
 // suspends it makes it ready: it is resumed only once it has suspended, by this thread.
 @(private)
-park_begin :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil) {
-	t.wait = {interrupt = interrupt, data = data}
+park_begin :: proc(t: ^Task_Impl, interrupt: proc(t: ^Task_Impl, reason: Error) = wake_interrupt, data: rawptr = nil, what := "") {
+	t.wait = {interrupt = interrupt, data = data, what = what}
 	sync.atomic_store(&t.state, .Waiting)
 }
 
@@ -138,7 +138,7 @@ sleep_until :: proc(until: time.Time) -> Error {
 	})
 	op.user_data[0] = t
 	op.user_data[1] = &fired
-	reason := park(t)
+	reason := park(t, what = "sleep")
 	if !fired {
 		nbio.remove(op)
 	}

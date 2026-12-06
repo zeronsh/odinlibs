@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:os"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 // A task started by `go`: its procedure's results are `R`. A small value, copied freely; the task it names is
 // found by generation, so a handle kept past its task's end says .Gone, never reads another's.
@@ -21,12 +22,22 @@ Pair :: struct($A, $B: typeid) {
 	second: B,
 }
 
+// How a runtime runs: given to `run`, all zero by default.
 Options :: struct {
-	loops: int, // threads, the caller's among them; 0 for one per core
+	loops:          int, // threads, the caller's among them; 0 for one per core
+	deadlock:       Deadlock_Policy,
+	deadlock_after: time.Duration, // how long a stall lasts before it is called one; 0 for 1 s
 }
 
-// Read by `run` when it starts.
-options: Options
+// What `run` does when every task waits and nothing under way can wake any of them: no I/O, no timer, no blocking
+// call, nothing queued, for `deadlock_after`. A thread outside the runtime (one that sends on a channel, or cancels a
+// task) may still, which the runtime cannot know: so by default it only says so.
+Deadlock_Policy :: enum u8 {
+	Report, // logs (context.logger) which tasks wait on what, once each time it happens, and goes on waiting
+	Fail,   // logs, and interrupts every waiting task with .Deadlock (a lock's waiters, which cannot be, panic); run
+	        // returns .Deadlock
+	Ignore,
+}
 
 // Waits for a task to finish, and returns its results. If the waiting task is cancelled or its deadline passes
 // first, returns why, and the handle stays good for another await. A handle is good for one await that gets results.
@@ -130,6 +141,7 @@ spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Run
 	}
 	t.ctx = context
 	t.name = loc.procedure
+	t.started_at = loc
 	task_adopt(parent, t)
 	rt := parent.rt
 	if l := tl_loop; l != nil && l.rt == rt {
@@ -168,7 +180,7 @@ await_begin :: proc(t: ^Task_Impl, generation: u32) -> (^Task_Impl, Error) {
 	}
 	t.awaiter = me
 	// Waiting before the lock is let go of: task_finish may take the awaiter and wake it at once, from another loop.
-	park_begin(me)
+	park_begin(me, what = "await")
 	sync.atomic_mutex_unlock(&t.mutex)
 
 	reason := park_end(me)
@@ -214,14 +226,17 @@ task_release :: proc(t: ^Task_Impl) {
 }
 
 @(private)
-runtime_begin :: proc(rt: ^Runtime) -> Error {
+runtime_begin :: proc(rt: ^Runtime, opts: Options) -> Error {
 	if tl_loop != nil {
 		return .Not_Running // a loop's thread, outside any task: never user code
 	}
 	rt^ = {}
 	rt.root.state = .Running
 	rt.root.rt = rt
-	count := options.loops
+	overflow_install()
+	rt.deadlock = opts.deadlock
+	rt.deadlock_after = opts.deadlock_after if opts.deadlock_after > 0 else time.Second
+	count := opts.loops
 	if count <= 0 {
 		count = os.get_processor_core_count()
 	}

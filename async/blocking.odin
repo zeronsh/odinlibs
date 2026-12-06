@@ -77,8 +77,11 @@ blocking_wait :: proc(job: ^Blocking_Job) -> Error {
 	t := current_task()
 	job.task = t
 	job.ctx = context
-	// Said to wait before the job is findable, so that the worker's wake is not lost.
-	park_begin(t, blocking_interrupt, job)
+	// Said to wait before the job is findable, so that the worker's wake is not lost. Counted meanwhile, as what
+	// may yet wake a task: no deadlock while it runs.
+	sync.atomic_add(&t.rt.blocking, 1)
+	defer sync.atomic_sub(&t.rt.blocking, 1)
+	park_begin(t, blocking_interrupt, job, "blocking")
 	if !pool_push(job) {
 		// Not given to any thread: no wake can come, and no interruption runs until it suspends.
 		sync.atomic_store(&t.state, .Running)

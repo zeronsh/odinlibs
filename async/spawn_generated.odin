@@ -26,13 +26,13 @@ go_0_0 :: proc(p: proc(), loc := #caller_location) -> Task(Nothing) {
 	return {impl = t, generation = t.generation}
 }
 
-run_0_0 :: proc(p: proc(), loc := #caller_location) -> Error {
+run_0_0 :: proc(p: proc(), opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p()
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_0_0(p)
@@ -46,6 +46,9 @@ run_0_0 :: proc(p: proc(), loc := #caller_location) -> Error {
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -103,12 +106,12 @@ go_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> Task(R) {
 	return {impl = t, generation = t.generation}
 }
 
-run_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> (R, Error) {
+run_0_1 :: proc(p: proc() -> $R, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_0_1(p)
@@ -123,6 +126,9 @@ run_0_1 :: proc(p: proc() -> $R, loc := #caller_location) -> (R, Error) {
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -181,13 +187,13 @@ go_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> Task(Pair(R1
 	return {impl = t, generation = t.generation}
 }
 
-run_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> (R1, R2, Error) {
+run_0_2 :: proc(p: proc() -> ($R1, $R2), opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p()
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_0_2(p)
@@ -202,6 +208,9 @@ run_0_2 :: proc(p: proc() -> ($R1, $R2), loc := #caller_location) -> (R1, R2, Er
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -261,13 +270,13 @@ go_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Task(Nothing) {
 	return {impl = t, generation = t.generation}
 }
 
-run_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Error {
+run_1_0 :: proc(p: proc($A1), a1: A1, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_1_0(p, a1)
@@ -281,6 +290,9 @@ run_1_0 :: proc(p: proc($A1), a1: A1, loc := #caller_location) -> Error {
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -340,12 +352,12 @@ go_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> Task(R) {
 	return {impl = t, generation = t.generation}
 }
 
-run_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> (R, Error) {
+run_1_1 :: proc(p: proc($A1) -> $R, a1: A1, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_1_1(p, a1)
@@ -360,6 +372,9 @@ run_1_1 :: proc(p: proc($A1) -> $R, a1: A1, loc := #caller_location) -> (R, Erro
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -420,13 +435,13 @@ go_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> T
 	return {impl = t, generation = t.generation}
 }
 
-run_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> (R1, R2, Error) {
+run_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_1_2(p, a1)
@@ -441,6 +456,9 @@ run_1_2 :: proc(p: proc($A1) -> ($R1, $R2), a1: A1, loc := #caller_location) -> 
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -502,13 +520,13 @@ go_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> Ta
 	return {impl = t, generation = t.generation}
 }
 
-run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> Error {
+run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_2_0(p, a1, a2)
@@ -522,6 +540,9 @@ run_2_0 :: proc(p: proc($A1, $A2), a1: A1, a2: A2, loc := #caller_location) -> E
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -583,12 +604,12 @@ go_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location)
 	return {impl = t, generation = t.generation}
 }
 
-run_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location) -> (R, Error) {
+run_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1, a2), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_2_1(p, a1, a2)
@@ -603,6 +624,9 @@ run_2_1 :: proc(p: proc($A1, $A2) -> $R, a1: A1, a2: A2, loc := #caller_location
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -665,13 +689,13 @@ go_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_l
 	return {impl = t, generation = t.generation}
 }
 
-run_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_location) -> (R1, R2, Error) {
+run_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_2_2(p, a1, a2)
@@ -686,6 +710,9 @@ run_2_2 :: proc(p: proc($A1, $A2) -> ($R1, $R2), a1: A1, a2: A2, loc := #caller_
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -749,13 +776,13 @@ go_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_lo
 	return {impl = t, generation = t.generation}
 }
 
-run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_location) -> Error {
+run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_3_0(p, a1, a2, a3)
@@ -769,6 +796,9 @@ run_3_0 :: proc(p: proc($A1, $A2, $A3), a1: A1, a2: A2, a3: A3, loc := #caller_l
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -832,12 +862,12 @@ go_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #cal
 	return {impl = t, generation = t.generation}
 }
 
-run_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #caller_location) -> (R, Error) {
+run_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1, a2, a3), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_3_1(p, a1, a2, a3)
@@ -852,6 +882,9 @@ run_3_1 :: proc(p: proc($A1, $A2, $A3) -> $R, a1: A1, a2: A2, a3: A3, loc := #ca
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -916,13 +949,13 @@ go_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, loc
 	return {impl = t, generation = t.generation}
 }
 
-run_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, loc := #caller_location) -> (R1, R2, Error) {
+run_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2, a3)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_3_2(p, a1, a2, a3)
@@ -937,6 +970,9 @@ run_3_2 :: proc(p: proc($A1, $A2, $A3) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, lo
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -1002,13 +1038,13 @@ go_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc 
 	return {impl = t, generation = t.generation}
 }
 
-run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> Error {
+run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_4_0(p, a1, a2, a3, a4)
@@ -1022,6 +1058,9 @@ run_4_0 :: proc(p: proc($A1, $A2, $A3, $A4), a1: A1, a2: A2, a3: A3, a4: A4, loc
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -1087,12 +1126,12 @@ go_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4
 	return {impl = t, generation = t.generation}
 }
 
-run_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> (R, Error) {
+run_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1, a2, a3, a4), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_4_1(p, a1, a2, a3, a4)
@@ -1107,6 +1146,9 @@ run_4_1 :: proc(p: proc($A1, $A2, $A3, $A4) -> $R, a1: A1, a2: A2, a3: A3, a4: A
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -1173,13 +1215,13 @@ go_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3
 	return {impl = t, generation = t.generation}
 }
 
-run_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, loc := #caller_location) -> (R1, R2, Error) {
+run_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2, a3, a4)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_4_2(p, a1, a2, a3, a4)
@@ -1194,6 +1236,9 @@ run_4_2 :: proc(p: proc($A1, $A2, $A3, $A4) -> ($R1, $R2), a1: A1, a2: A2, a3: A
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -1261,13 +1306,13 @@ go_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4,
 	return {impl = t, generation = t.generation}
 }
 
-run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> Error {
+run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4, a5)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_5_0(p, a1, a2, a3, a4, a5)
@@ -1281,6 +1326,9 @@ run_5_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5), a1: A1, a2: A2, a3: A3, a4: A4
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -1348,12 +1396,12 @@ go_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a
 	return {impl = t, generation = t.generation}
 }
 
-run_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> (R, Error) {
+run_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1, a2, a3, a4, a5), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_5_1(p, a1, a2, a3, a4, a5)
@@ -1368,6 +1416,9 @@ run_5_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> $R, a1: A1, a2: A2, a3: A3, 
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -1436,13 +1487,13 @@ go_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a
 	return {impl = t, generation = t.generation}
 }
 
-run_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, loc := #caller_location) -> (R1, R2, Error) {
+run_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2, a3, a4, a5)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_5_2(p, a1, a2, a3, a4, a5)
@@ -1457,6 +1508,9 @@ run_5_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5) -> ($R1, $R2), a1: A1, a2: A2, 
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -1526,13 +1580,13 @@ go_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4
 	return {impl = t, generation = t.generation}
 }
 
-run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> Error {
+run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, opts := Options{}, loc := #caller_location) -> Error {
 	if current_task() != nil {
 		p(a1, a2, a3, a4, a5, a6)
 		return nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return err
 	}
 	t := prepare_6_0(p, a1, a2, a3, a4, a5, a6)
@@ -1546,6 +1600,9 @@ run_6_0 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6), a1: A1, a2: A2, a3: A3, a
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return err
@@ -1615,12 +1672,12 @@ go_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: 
 	return {impl = t, generation = t.generation}
 }
 
-run_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> (R, Error) {
+run_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, opts := Options{}, loc := #caller_location) -> (R, Error) {
 	if current_task() != nil {
 		return p(a1, a2, a3, a4, a5, a6), nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, err
 	}
 	t := prepare_6_1(p, a1, a2, a3, a4, a5, a6)
@@ -1635,6 +1692,9 @@ run_6_1 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> $R, a1: A1, a2: A2, a3:
 	runtime_drive(&rt)
 	result := (^R)(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result, err
@@ -1705,13 +1765,13 @@ go_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: 
 	return {impl = t, generation = t.generation}
 }
 
-run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, loc := #caller_location) -> (R1, R2, Error) {
+run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, opts := Options{}, loc := #caller_location) -> (R1, R2, Error) {
 	if current_task() != nil {
 		r1, r2 := p(a1, a2, a3, a4, a5, a6)
 		return r1, r2, nil
 	}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {
+	if err := runtime_begin(&rt, opts); err != nil {
 		return {}, {}, err
 	}
 	t := prepare_6_2(p, a1, a2, a3, a4, a5, a6)
@@ -1726,6 +1786,9 @@ run_6_2 :: proc(p: proc($A1, $A2, $A3, $A4, $A5, $A6) -> ($R1, $R2), a1: A1, a2:
 	runtime_drive(&rt)
 	result := (^Pair(R1, R2))(t.payload)^
 	err := t.err
+	if rt.deadlocked {
+		err = .Deadlock
+	}
 	task_release(t)
 	runtime_end(&rt)
 	return result.first, result.second, err
@@ -1793,8 +1856,8 @@ go :: proc{
 }
 
 
-// Runs `p(args..)` as the first task of a runtime of `options.loops` threads (the caller's among them), and
-// returns its results once it and every task under it, detached ones included, have finished. Called from a task,
+// Runs `p(args..)` as the first task of a runtime of `opts.loops` threads (the caller's among them), and returns
+// its results once it and every task under it, detached ones included, have finished. Called from a task,
 // it calls `p` there and returns what it returns.
 run :: proc{
 	run_0_0,

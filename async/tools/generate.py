@@ -68,12 +68,12 @@ prepare_{name} :: proc(p: {ptype}{argsep}{params}) -> ^Task_Impl {{
             take = "result := (^Pair(R1, R2))(t.payload)^\n\terr := t.err"
             ret = "return result.first, result.second, err"
             fail = "return {}, {}, err"
-        run = f"""run_{name} :: proc(p: {ptype}{argsep}{params}, loc := #caller_location) -> {run_ret} {{
+        run = f"""run_{name} :: proc(p: {ptype}{argsep}{params}, opts := Options{{}}, loc := #caller_location) -> {run_ret} {{
 	if current_task() != nil {{
 		{nested}
 	}}
 	rt: Runtime
-	if err := runtime_begin(&rt); err != nil {{
+	if err := runtime_begin(&rt, opts); err != nil {{
 		{fail}
 	}}
 	t := prepare_{name}(p{argsep}{args})
@@ -87,6 +87,9 @@ prepare_{name} :: proc(p: {ptype}{argsep}{params}) -> ^Task_Impl {{
 	spawn(t, loc, &rt)
 	runtime_drive(&rt)
 	{take}
+	if rt.deadlocked {{
+		err = .Deadlock
+	}}
 	task_release(t)
 	runtime_end(&rt)
 	{ret}
@@ -144,8 +147,8 @@ out.append(group("go", go_names, """// Starts `p(args..)` as a task, a child of 
 // handle. The task starts with the caller's `context` and deadline. Its parent is not done until it is.
 // It is the zero handle, which `await` says .Out_Of_Memory or .Not_Running of, if it could not be started."""))
 out.append("")
-out.append(group("run", run_names, """// Runs `p(args..)` as the first task of a runtime of `options.loops` threads (the caller's among them), and
-// returns its results once it and every task under it, detached ones included, have finished. Called from a task,
+out.append(group("run", run_names, """// Runs `p(args..)` as the first task of a runtime of `opts.loops` threads (the caller's among them), and returns
+// its results once it and every task under it, detached ones included, have finished. Called from a task,
 // it calls `p` there and returns what it returns."""))
 out.append("")
 out.append(group("blocking", blocking_names, """// Runs `p(args..)` on the blocking pool, a plain thread, and suspends the task until it returns, with its results: for

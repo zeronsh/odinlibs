@@ -27,6 +27,9 @@ Loop :: struct {
 	thread:     ^thread.Thread,
 	ctx:        runtime.Context,
 	rand:       u64,
+	resumes:    u64, // tasks run: what a stall is told from
+	io_pending: int, // nbio's operations under way, as of when the loop last went to sleep
+	alt_stack:  rawptr, // the overflow handler's, if this loop made one
 }
 
 // A runtime, one for each `run` under way: its loops, the root every task of it descends from, and what no loop
@@ -40,6 +43,13 @@ Runtime :: struct {
 	shared_mutex: sync.Mutex,
 	shared_len:   int,
 	idle:         int, // loops asleep, or about to be
+
+	// Deadlocks.
+	blocking:       int, // tasks waiting on the blocking pool
+	deadlock:       Deadlock_Policy,
+	deadlock_after: time.Duration,
+	reported:       u64, // the resumes at the last stall reported, so that each is once
+	deadlocked:     bool, // a deadlock was failed: run returns .Deadlock
 }
 
 // The runtime a thread that is no loop's starts tasks in: the last `run` to begin.
@@ -60,7 +70,10 @@ tl_loop: ^Loop
 BATCH :: 64 // tasks run between looks at I/O
 
 @(private)
-FIBER_POOL_MAX :: 1024
+FIBER_POOL_MAX :: 1024 // fibers a loop keeps, free, for tasks to start on; past this they are freed
+
+@(private)
+FIBER_POOL_WARM :: 64 // of those, how many keep the memory they used; the rest give it back, keeping the stack
 
 // The scheduler, on each loop's own stack, until the runtime stops.
 @(private)
@@ -179,9 +192,16 @@ loop_resume :: proc(l: ^Loop, t: ^Task_Impl) {
 		}
 	}
 	sync.atomic_store(&t.state, .Running)
+	sync.atomic_store_explicit(&l.resumes, l.resumes + 1, .Relaxed)
 	l.current = t
+	pooled := len(l.fibers)
 	fiber_switch(&l.main, t.fiber)
 	l.current = nil
+	// The task returned, its fiber pooled (`t` may be another's already): past the warm ones, its stack's memory
+	// is given back, now that nothing runs on it.
+	if n := len(l.fibers); n > pooled && n > FIBER_POOL_WARM {
+		fiber_forget(l.fibers[n - 1])
+	}
 	for len(l.fibers) > FIBER_POOL_MAX {
 		f := pop(&l.fibers)
 		fiber_free(f)
@@ -293,8 +313,51 @@ loop_sleep :: proc(l: ^Loop) {
 		fifo_push(&l.ready, &t.link)
 		return
 	}
+	// The last to sleep, with nothing under way anywhere and tasks waiting: maybe a deadlock. It sleeps only until
+	// one would have lasted long enough, and if nothing ran meanwhile, it is one.
+	sync.atomic_store(&l.io_pending, nbio.num_waiting())
+	if rt.deadlock != .Ignore && runtime_stalled(rt) {
+		before := runtime_resumes(rt)
+		if before != sync.atomic_load(&rt.reported) {
+			_ = nbio.tick(rt.deadlock_after)
+			if sync.atomic_load(&l.sleeping) && runtime_stalled(rt) && runtime_resumes(rt) == before {
+				// Found by one loop: others may have been waiting it out too.
+				if prev := sync.atomic_load(&rt.reported); prev != before {
+					if _, ok := sync.atomic_compare_exchange_strong(&rt.reported, prev, before); ok {
+						deadlock_found(rt)
+					}
+				}
+			}
+			sync.atomic_store(&l.sleeping, false)
+			return
+		}
+	}
 	_ = nbio.tick(nbio.NO_TIMEOUT)
 	sync.atomic_store(&l.sleeping, false)
+}
+
+// Every loop asleep, with nothing under way that could wake a task, and tasks left.
+@(private = "file")
+runtime_stalled :: proc(rt: ^Runtime) -> bool {
+	if sync.atomic_load(&rt.idle) < len(rt.loops) || sync.atomic_load(&rt.shared_len) > 0 ||
+	   sync.atomic_load(&rt.blocking) > 0 || sync.atomic_load(&rt.stopping) || sync.atomic_load(&rt.root.pending) == 0 {
+		return false
+	}
+	for &l in rt.loops {
+		if !sync.atomic_load(&l.sleeping) || sync.atomic_load(&l.io_pending) > 0 || !mpsc_empty(&l.inbox) ||
+		   !mpsc_empty(&l.interrupts) || deque_len(&l.unstarted) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+runtime_resumes :: proc(rt: ^Runtime) -> (n: u64) {
+	for &l in rt.loops {
+		n += sync.atomic_load_explicit(&l.resumes, .Relaxed)
+	}
+	return
 }
 
 // Starts each loop past the first on a thread of its own; the first is the caller's.
@@ -337,6 +400,7 @@ loop_enter :: proc(l: ^Loop) -> bool {
 	l.io = nbio.current_thread_event_loop()
 	sync.mutex_unlock(&l.io_mutex)
 	tl_loop = l
+	overflow_thread_begin(l)
 	return true
 }
 
@@ -353,6 +417,7 @@ loop_leave :: proc(l: ^Loop) {
 		fifo_push(&task_pool.tasks, n)
 	}
 	sync.mutex_unlock(&task_pool.mutex)
+	overflow_thread_end(l)
 	fiber_of_thread_end(&l.main)
 	tl_loop = nil
 	sync.mutex_lock(&l.io_mutex)

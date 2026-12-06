@@ -357,7 +357,7 @@ io_run :: proc(op: ^nbio.Operation, interruptible := true) -> (result: nbio.Oper
 	}
 	for !io.done {
 		// Woken only by io_done: an interruption cancels the operation, and its end wakes the task.
-		park(io.task, io_interrupt if interruptible else nil_interrupt, &io, use_deadline = interruptible)
+		park(io.task, io_interrupt if interruptible else nil_interrupt, &io, use_deadline = interruptible, what = "I/O")
 	}
 	return io.result, io.why
 }

@@ -188,7 +188,7 @@ select_impl :: proc(cases: []Select_Case, block: bool) -> (index: int, err: Erro
 		w: Waiter
 		q: Wait_Queue
 		sync.atomic_mutex_lock(&q.mutex)
-		wait_prepare(&q, &w)
+		wait_prepare(&q, &w, what = "select of no cases")
 		sync.atomic_mutex_unlock(&q.mutex)
 		return -1, wait_sleep(&w)
 	}
@@ -266,7 +266,11 @@ select_impl :: proc(cases: []Select_Case, block: bool) -> (index: int, err: Erro
 	}
 	sel.task = current_task()
 	if sel.task != nil {
-		park_begin(sel.task, select_interrupt, &sel)
+		what := "select"
+		if n == 1 {
+			what = "chan_send" if cases[0].send else "chan_recv"
+		}
+		park_begin(sel.task, select_interrupt, &sel, what)
 	}
 	for c in locks {
 		sync.atomic_mutex_unlock(&c.mutex)
