@@ -61,9 +61,13 @@ Runtime :: struct {
 	timer_seq:      u64,
 }
 
-// The runtime a thread that is no loop's starts tasks in: the last `run` to begin.
+// The runtime a thread that is no loop's starts tasks in, unless given one (use_runtime): the last `run` to begin.
 @(private)
 latest_runtime: ^Runtime
+
+// The one given to this thread, by use_runtime or the blocking pool.
+@(private, thread_local)
+tl_runtime: ^Runtime
 
 // Freed tasks, of every runtime, that no loop's pool keeps.
 @(private)

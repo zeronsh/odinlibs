@@ -2,6 +2,7 @@ package async
 
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 @(test)
@@ -319,4 +320,44 @@ thread_awaits_an_unfinished_task :: proc(t: ^testing.T) {
 	testing.expect_value(t, nothing_err, Error.None)
 	testing.expect_value(t, value_err, Error.None)
 	testing.expect_value(t, value, 42)
+}
+
+// A thread given a runtime starts its tasks in that one, not in a later `run`'s; a blocking procedure's, in its caller's.
+@(test)
+thread_starts_tasks_in_the_runtime_given :: proc(t: ^testing.T) {
+	@(static) outer_rt, inner_rt, from_thread, from_blocking: ^Runtime
+	outer_rt, inner_rt, from_thread, from_blocking = nil, nil, nil, nil
+	err := run(proc() {
+		outer_rt = this_runtime().rt
+		handle := this_runtime()
+		worker := thread.create_and_start_with_poly_data(handle, proc(handle: Runtime_Handle) {
+			use_runtime(handle)
+			defer use_runtime({})
+			for sync.atomic_load(&inner_rt) == nil {
+				thread.yield() // until a later run has begun
+			}
+			task := go(proc() -> ^Runtime {return this_runtime().rt})
+			from_thread, _ = await(task)
+		})
+		inner := thread.create_and_start(proc() {
+			run(proc() {
+				sync.atomic_store(&inner_rt, this_runtime().rt)
+				sleep(100 * time.Millisecond) // under way while the other thread starts its task
+			})
+		})
+		blocking(proc(worker, inner: ^thread.Thread) { // joined off the loop, which the worker's task needs
+			thread.join(worker)
+			thread.destroy(worker)
+			thread.join(inner)
+			thread.destroy(inner)
+		}, worker, inner)
+		blocking(proc() {
+			task := go(proc() -> ^Runtime {return this_runtime().rt})
+			from_blocking, _ = await(task)
+		})
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, inner_rt != nil && inner_rt != outer_rt)
+	testing.expect_value(t, from_thread, outer_rt)
+	testing.expect_value(t, from_blocking, outer_rt)
 }

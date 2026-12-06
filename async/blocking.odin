@@ -21,6 +21,7 @@ Blocking_Job :: struct {
 	next:    ^Blocking_Job,
 	state:   Blocking_State,
 	task:    ^Task_Impl,
+	rt:      ^Runtime, // the caller's: the one the job's own go and go_root start tasks in
 	ctx:     runtime.Context, // the caller's, but for its temp allocator: the worker's own
 	call:    proc(job: ^Blocking_Job),
 	payload: rawptr,
@@ -76,6 +77,7 @@ blocking_free :: proc(job: ^Blocking_Job) {
 blocking_wait :: proc(job: ^Blocking_Job) -> Error {
 	t := current_task()
 	job.task = t
+	job.rt = t.rt
 	job.ctx = context
 	// Said to wait before the job is findable, so that the worker's wake is not lost. Counted meanwhile, as what
 	// may yet wake a task: no deadlock while it runs.
@@ -187,6 +189,8 @@ pool_call :: proc(job: ^Blocking_Job) {
 	temp := context.temp_allocator
 	context = job.ctx
 	context.temp_allocator = temp
+	tl_runtime = job.rt
 	job.call(job)
+	tl_runtime = nil
 	free_all(context.temp_allocator)
 }

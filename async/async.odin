@@ -149,8 +149,32 @@ caller_id :: proc() -> uintptr {
 	return uintptr(sync.current_thread_id()) << 1 | 1
 }
 
+// A runtime, for a thread of none of its own to start tasks in: taken on a task (this_runtime), and given to the thread
+// (use_runtime). Good until its `run` returns.
+Runtime_Handle :: struct {
+	rt: ^Runtime,
+}
+
+// The runtime the caller starts tasks in: its task's; off a task, the one given to the thread, or the latest `run`'s.
+this_runtime :: proc() -> Runtime_Handle {
+	if t := current_task(); t != nil {
+		return {t.rt}
+	}
+	if tl_runtime != nil {
+		return {tl_runtime}
+	}
+	return {sync.atomic_load(&latest_runtime)}
+}
+
+// Off a task: makes the runtime the one this thread's go and go_root start tasks in, instead of the latest `run`'s (a
+// `blocking` procedure's thread starts them in its caller's already). For a thread that serves a runtime from outside
+// it, and ends before it does. The zero handle gives back the default.
+use_runtime :: proc(handle: Runtime_Handle) {
+	tl_runtime = handle.rt
+}
+
 // Starts a task under the current one; off a task, or `at_root`, under the root of the runtime: the current task's,
-// the one given, or that of the latest `run`.
+// the one given, the thread's (use_runtime), or that of the latest `run`.
 @(private)
 spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Runtime = nil, at_root := false) -> bool {
 	parent := current_task()
@@ -158,6 +182,9 @@ spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Run
 		parent = &parent.rt.root
 	} else if parent == nil {
 		root_of := in_runtime
+		if root_of == nil {
+			root_of = tl_runtime
+		}
 		if root_of == nil {
 			root_of = sync.atomic_load(&latest_runtime)
 		}
@@ -193,7 +220,7 @@ spawn :: proc(t: ^Task_Impl, loc: runtime.Source_Code_Location, in_runtime: ^Run
 @(private)
 await_begin :: proc(t: ^Task_Impl, generation: u32) -> (^Task_Impl, Error) {
 	if t == nil {
-		return nil, .Out_Of_Memory if in_task() || sync.atomic_load(&latest_runtime) != nil else .Not_Running
+		return nil, .Out_Of_Memory if in_task() || tl_runtime != nil || sync.atomic_load(&latest_runtime) != nil else .Not_Running
 	}
 	me := current_task()
 	sync.atomic_mutex_lock(&t.mutex)
