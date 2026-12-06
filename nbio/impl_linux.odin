@@ -217,6 +217,7 @@ _init :: proc(l: ^Event_Loop, alloc: mem.Allocator) -> (err: General_Error) {
 
 @(private="package")
 _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
+	end_under_way(l) // ZSP
 	linux.close(l.wake.read.handle)
 	free(l.wake, l.allocator)
 
@@ -224,6 +225,68 @@ _destroy :: proc(l: ^Event_Loop) -> (kept: bool) {
 	queue.destroy(&l.completed)
 	uring.destroy(&l.ring)
 	return
+}
+
+// ZSP: everything the kernel has of the loop's, ended and its completion taken, before the ring is let go of: so that
+// once release_thread_event_loop returns, the kernel holds nothing of the loop's, no file and no buffer. An operation
+// under way holds a reference of its own to its file, and closing a handle (as a listener, or a socket whose operation
+// was removed) lets go only of its owner's. Closing the ring leaves what it has under way to the kernel to cancel:
+// since Linux 6.10 all of it later, by a worker of the kernel's, not before close returns (6.9 and before cancel polls
+// at once, though not while another process has the ring too, as a child forked meanwhile does until it execs). A
+// listener with an accept under way, or a UDP socket polled, stayed bound until then, though its owner had closed it: a
+// host done and another bound at once at its ports failed with Address_In_Use (zsp's host_hands_a_child_nothing, in
+// CI). And what completed meanwhile was written into buffers their owners may have let go of with the loop. Upstream
+// let the ring go as it was.
+//
+// What was never given the kernel is not given it now: its entries are made no-ops, as _remove makes one. Then one
+// cancel of everything, and every completion taken (and dropped: nobody is called back) until each entry taken from the
+// ring has had its own (each has one: no operation here is multishot, nor skips its completion). Where the kernel has
+// no cancel of everything (before Linux 5.19, whose close cancels polls at once), what is under way is left to it, as
+// before.
+@(private="package")
+end_under_way :: proc(l: ^Event_Loop) {
+	ring := &l.ring
+	sq := &ring.sq
+	for i := sync.atomic_load_explicit(sq.head, .Acquire); i != sq.sqe_tail; i += 1 {
+		sqe := &sq.sqes[i & sq.mask]
+		user_data := sqe.user_data
+		sqe^ = {}
+		sqe.opcode = .NOP
+		sqe.fd = -1
+		sqe.user_data = user_data
+	}
+
+	ALL :: max(u64) // the cancel's own user_data: no operation's, which are pointers
+	CANCEL_ALL :: 1 << 0 // IORING_ASYNC_CANCEL_ALL
+	CANCEL_ANY :: 1 << 2 // IORING_ASYNC_CANCEL_ANY: whatever the operation (Linux 5.19)
+	asked := false
+	cqes: [128]linux.IO_Uring_CQE = ---
+	for !asked || sq.sqe_tail != ring.cq.head^ {
+		if !asked {
+			// Where the ring is full, there is room once what fills it is given the kernel, below.
+			if sqe, ok := uring.get_sqe(ring, 0); ok {
+				sqe.opcode = .ASYNC_CANCEL
+				sqe.cancel_flags = CANCEL_ALL | CANCEL_ANY
+				sqe.user_data = ALL
+				asked = true
+			}
+		}
+		_, _ = uring.submit(ring, 0, nil)
+		if sync.atomic_load_explicit(sq.head, .Acquire) == ring.cq.head^ {
+			return // the kernel has nothing of ours to complete, and took nothing more: what is left, it will not take
+		}
+		n, err := uring.copy_cqes(ring, cqes[:], 1)
+		if err == .EINTR {
+			continue
+		} else if err != nil {
+			return
+		}
+		for cqe in cqes[:n] {
+			if cqe.user_data == ALL && cqe.res < 0 && linux.Errno(-cqe.res) != .ENOENT {
+				return // no cancel of everything here: what is under way is the kernel's to cancel as the ring closes
+			}
+		}
+	}
 }
 
 @(private="package")
