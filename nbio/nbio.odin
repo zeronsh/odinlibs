@@ -43,6 +43,10 @@ Operation :: struct {
 	cb:              Callback,
 	user_data:       [MAX_USER_ARGUMENTS + 1]rawptr,
 	detached:        bool,
+	// ODINLIBS: set by `cancel`: the callback is still called, once the platform is done with the operation. It may
+	// have completed all the same, as the cancellation was made: its result says. In the padding after `detached`,
+	// before `system_error`, so that an operation is no larger.
+	cancelled:       bool,
 	// ZSP: the system's own code for the failure the operation ended with (WSAGetLastError on Windows, errno elsewhere),
 	// taken where it failed: what the error the operation gives keeps of it is a category, and the system's last error
 	// read later, in the callback, may be another's by then. 0 where the system said nothing of it. Each such code is
@@ -239,6 +243,36 @@ remove :: proc(target: ^Operation) {
 		panic("nbio.remove called on different thread")
 	}
 
+	_remove(target)
+}
+
+/*
+Cancel the given operation, and be called back once it is over.
+
+Unlike `remove`, the callback is still called, exactly once, when the platform is finished with the operation: by
+then nothing it was given (its buffers, its file or socket's part in it) is touched any more, so they may be let go
+of in the callback. `cancelled` is set on it. It may have completed as the cancellation was made, and the callback is
+handed what it got, as without one: data received, a socket accepted or dialled (theirs to close), a file opened.
+Otherwise it carries an error, or nothing done (none received, sent, accepted), which with `cancelled` set says the
+cancellation took.
+
+The callback may come before `cancel` returns, on platforms that need not wait for the operation.
+
+WARN: as `remove`, never once the callback has been called, and only from the thread of the event loop the target
+belongs to.
+*/
+cancel :: proc(target: ^Operation) {
+	if target == nil {
+		return
+	}
+
+	assert(target.type != .None)
+
+	if target.l != _tls_event_loop {
+		panic("nbio.cancel called on different thread")
+	}
+
+	target.cancelled = true
 	_remove(target)
 }
 

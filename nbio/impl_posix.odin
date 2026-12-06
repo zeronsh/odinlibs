@@ -701,7 +701,12 @@ handle_completed :: proc(op: ^Operation) {
 		// ZSP: a removed operation does nothing more, whatever came for it: its callback is not called, so nobody would
 		// have what it read, accepted or connected. Upstream went on with it, reading into a buffer its owner may have
 		// let go of, and leaving what it accepted or connected open. What it holds already is let go of.
-		let_go(op)
+		// ODINLIBS: one cancelled is called back instead, with what it holds, which is then its callback's.
+		if op.cancelled {
+			op.cb(op)
+		} else {
+			let_go(op)
+		}
 		#partial switch op.type {
 		case .Send: bufs_delete(&op.send._impl.bufs, op.send.bufs, op.l.allocator)
 		case .Recv: bufs_delete(&op.recv._impl.bufs, op.recv.bufs, op.l.allocator)
@@ -773,6 +778,9 @@ handle_completed :: proc(op: ^Operation) {
 		}
 		if .Removed not_in op._impl.flags {
 			debug("done", op.type, "calling back")
+			op.cb(op)
+		} else if op.cancelled {
+			debug("done but cancelled", op.type) // ODINLIBS: told all the same
 			op.cb(op)
 		} else {
 			debug("done but removed", op.type)

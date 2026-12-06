@@ -424,11 +424,12 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 
 ## nbio/, added: what upstream has no part of
 
-None of these changes upstream's behaviour, so none has a repro.
+None of these changes upstream's behaviour, so none has a repro. Those marked `ODINLIBS:` are odinlibs' own, made after nbio left zsp.
 - **`dial_tcp_blocking`** (nbio.odin, and `_dial_tcp_blocking` in each impl): a blocking connect by a socket that belongs to no event loop, made non-inheritable as above. zspd's commands dial the node with it. On Linux it is core:net's `dial_tcp`, whose socket is already `SOCK_CLOEXEC`. Test: `host_hands_a_child_nothing`, which dials as zspd does: with core:net's dial in its place, it fails on macOS.
 - **`Receive_Buffer_Size_Forced`** (socket_option*.odin): `SO_RCVBUFFORCE` on Linux, past `net.core.rmem_max`, where the process has CAP_NET_ADMIN. Where it is refused, the size asked before stands. Test: `socket_options_hold_what_was_asked`.
 - **`Exclusive_Address`** (socket_option*.odin): `SO_EXCLUSIVEADDRUSE`, Windows only. It is unsupported elsewhere.
 - **`IPv6_Only`** (socket_option*.odin, #47): `IPV6_V6ONLY`, set on an IPv6 socket before it is bound, so that it takes no IPv4 and an IPv4 socket may have the same port beside it. Test: `socket_options_hold_what_was_asked`.
+- **`cancel`** (nbio.odin, `Operation.cancelled`; marked `ODINLIBS:`), for odinlibs/async: as `remove`, but the callback is still called, exactly once, when the system is done with the operation, so that its buffers may then be let go of. It is handed what the operation got, if it completed as it was cancelled: data received, a connection accepted or dialled, a file opened (the callback's to close). Each impl calls it where a removed one is let go of: `release_removed` and the completed queue on Linux, `handle_completed`'s removed branch and `maybe_callback` on kqueue, `maybe_callback` and `_remove`'s direct timeout on Windows. On Windows a cancelled operation keeps its own result where a removed one's is made an abort, and `cancelling` stops a read, write, send, receive or file sending of all at the step that completed, as `removing` does on Linux. Tests: `tests/cancel_test.odin`; `cancel_loses_nothing_that_arrived` failed on Windows before the last, every datagram received into the buffer reported as `Invalid_Argument`, and lost.
 
 ## Not changed, but known
 

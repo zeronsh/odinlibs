@@ -800,7 +800,8 @@ handle_completed :: proc(op: ^Operation) {
 		// This way resources are cleaned up properly, for example the result socket for dial.
 		// If we just do nothing it will be leaked.
 
-		if op._impl.over.Internal == nil {
+		// ODINLIBS: unless it was cancelled: its callback is handed what it got, what it took being its to let go of.
+		if op._impl.over.Internal == nil && !op.cancelled {
 			// There is no error from the kernel, set one ourselves.
 			// This needs to be an NTSTATUS code, not a win32 error number.
 			STATUS_REQUEST_ABORTED :: 0xC023000C
@@ -870,9 +871,11 @@ handle_completed :: proc(op: ^Operation) {
 	maybe_callback :: proc(op: ^Operation) {
 		if op._impl.timeout == (^Operation)(REMOVED) {
 			debug(op.type, "done but removed")
-			// ZSP: a file opened for an open removed meanwhile is closed, as nobody is handed it to close (as
-			// let_go does on Linux and macOS). Upstream left it open, and the file held so.
-			if op.type == .Open && op.open.err == nil && op.open.handle != INVALID_HANDLE {
+			if op.cancelled {
+				op.cb(op) // ODINLIBS: cancelled, not removed: told, with what it holds
+			} else if op.type == .Open && op.open.err == nil && op.open.handle != INVALID_HANDLE {
+				// ZSP: a file opened for an open removed meanwhile is closed, as nobody is handed it to close (as
+				// let_go does on Linux and macOS). Upstream left it open, and the file held so.
 				win.CloseHandle(win.HANDLE(op.open.handle))
 			}
 		} else {
@@ -1219,6 +1222,9 @@ _remove :: proc(target: ^Operation) {
 	case .Timeout:
 		if avl.remove_value(&target.l.timeouts, target) {
 			debug("removed timeout directly")
+			if target.cancelled {
+				target.cb(target) // ODINLIBS: nothing of it is the system's: told at once
+			}
 			if !target.detached {
 				pool.put(&target.l.operation_pool, target)
 			}
@@ -1685,7 +1691,7 @@ read_callback :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	op.read.read += n
-	if op.read.all && op.read.read < len(op.read.buf) {
+	if op.read.all && op.read.read < len(op.read.buf) && !cancelling(op) {
 		switch read_exec(op) {
 		case .Done:    return read_callback(op)
 		case .Pending: return .Pending
@@ -1753,7 +1759,7 @@ write_callback :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	op.write.written += n
-	if op.write.all && op.write.written < len(op.write.buf) {
+	if op.write.all && op.write.written < len(op.write.buf) && !cancelling(op) {
 		switch write_exec(op) {
 		case .Done:    return write_callback(op)
 		case .Pending: return .Pending
@@ -1824,6 +1830,12 @@ recv_exec :: proc(op: ^Operation) -> Op_Result {
 	return .Done
 }
 
+// ODINLIBS: a cancelled operation, whose step under way completed all the same, goes no further: its callback is
+// handed what it has done. One removed has its step's result made an abort instead (see handle_completed).
+cancelling :: proc(op: ^Operation) -> bool {
+	return op._impl.timeout == (^Operation)(REMOVED)
+}
+
 @(require_results)
 recv_callback :: proc(op: ^Operation) -> Op_Result {
 	assert(op.type == .Recv)
@@ -1869,7 +1881,7 @@ recv_callback :: proc(op: ^Operation) -> Op_Result {
 				total += len(buf)
 			}
 
-			if op.recv.received < total {
+			if op.recv.received < total && !cancelling(op) {
 				switch recv_exec(op) {
 				case .Done:    return recv_callback(op)
 				case .Pending: return .Pending
@@ -1984,7 +1996,7 @@ send_callback :: proc(op: ^Operation) -> Op_Result {
 			total += len(buf)
 		}
 
-		if op.send.sent < total {
+		if op.send.sent < total && !cancelling(op) {
 			switch send_exec(op) {
 			case .Done:    return send_callback(op)
 			case .Pending: return .Pending
@@ -2062,7 +2074,7 @@ sendfile_callback :: proc(op: ^Operation) -> Op_Result {
 	}
 
 	op.sendfile.sent += n
-	if op.sendfile.sent < op.sendfile.nbytes {
+	if op.sendfile.sent < op.sendfile.nbytes && !cancelling(op) {
 		// ZSP: run progress_updates before starting the next TransmitFile so calling remove(op)
 		// inside op.cb ends the sendfile cleanly instead of hitting assert(timeout != REMOVED).
 		if op.sendfile.progress_updates {

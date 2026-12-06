@@ -243,7 +243,11 @@ __tick :: proc(l: ^Event_Loop, timeout: time.Duration) -> General_Error {
 				if completed._impl.removal != (^Operation)(REMOVED) {
 					completed._impl.removal._remove.target = nil
 				}
-				let_go(completed) // ZSP: what a removed one holds, as handle_completed lets go of it
+				if completed.cancelled {
+					completed.cb(completed) // ODINLIBS: cancelled, not removed: told, with what it holds
+				} else {
+					let_go(completed) // ZSP: what a removed one holds, as handle_completed lets go of it
+				}
 			}
 			// ZSP: and its buffers, as handle_completed lets go of them: upstream kept them for good.
 			#partial switch completed.type {
@@ -644,12 +648,12 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 			op.cb(op)
 		} else if op._impl.removal == (^Operation)(REMOVED) {
 			debug("done but was cancelled by remove", op.type)
-			let_go(op)
+			release_removed(op)
 		} else {
 			debug("done but has removal pending", op.type)
 			// If the remove callback sees their target is nil, they know it is done already.
 			op._impl.removal._remove.target = nil
-			let_go(op)
+			release_removed(op)
 		}
 	}
 
@@ -657,6 +661,16 @@ handle_completed :: proc(op: ^Operation, res: i32) {
 		if !op.detached {
 			pool.put(&op.l.operation_pool, op)
 		}
+	}
+}
+
+// ODINLIBS: a removed operation the kernel is done with: one cancelled is called back, with what it holds, which is
+// then its callback's; one removed is not, and what it holds is let go of.
+release_removed :: proc(op: ^Operation) {
+	if op.cancelled {
+		op.cb(op)
+	} else {
+		let_go(op)
 	}
 }
 
