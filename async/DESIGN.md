@@ -141,9 +141,13 @@ fixed set of registers is saved on every switch.
 **Stacks** are reserved, not committed: 1 MiB of address space by default, with a guard below of 64 KiB that is
 never mapped (wide enough that a frame larger than a page, which steps over what it does not touch, still lands in
 it), and the OS commits pages as they are touched, so an idle task costs a page or two of memory. Freed stacks go to
-a per-loop pool of up to 1024. The 64 most recently pooled keep their memory; a stack pooled past those gives back
-what it used (`madvise`: `MADV_DONTNEED` on Linux, at once, so that the memory is seen to go, as Go does since 1.16; `MADV_FREE` on the BSDs; `MADV_FREE_REUSABLE` on macOS, which is accounted at once) and keeps its address
-space, so a burst of deep tasks does not leave its memory behind. On Windows, where a fiber's stack is the system's,
+a per-loop pool of up to 1024. The 64 most recently pooled keep their memory; the rest give back what they used
+(`madvise`: `MADV_DONTNEED` on Linux, at once, so that the memory is seen to go, as Go does since 1.16; `MADV_FREE` on
+the BSDs; `MADV_FREE_REUSABLE` on macOS, which is accounted at once) and keep their address space, so a burst of deep
+tasks does not leave its memory behind. They give it back while the loop is idle, 64 each time it is about to sleep
+(and one a batch while it never is), as Go's scavenger does in the background: given back as each task returned, it
+cost a call into the system each, and faults for its pages when the stack was next used, which was 95% of the system's
+time, and most of all the time, of 100,000 tasks sleeping at once. On Windows, where a fiber's stack is the system's,
 fibers past the pool are deleted and nothing finer is done.
 
 **Overflow.** A `SIGSEGV`/`SIGBUS` handler, installed once by the first `run` and run on an alternate signal stack
@@ -166,6 +170,13 @@ path (switch, wake, I/O) touches only the loop's own memory.
 **Unstarted tasks are stolen.** `go` puts the new task on the current loop's queue of unstarted tasks (a Chase-Lev
 deque). An idle loop steals from the others before sleeping. A task has no stack and no state until it starts, so
 moving one costs nothing, and work spreads at spawn time across cores.
+
+**Started where fewest live.** A loop about to start a task while it has two more live (started, not returned) than
+the loop with fewest gives the task to that loop instead, onto its inbox. As started tasks never move, where they
+start is the only balance there is: a server's accepting task makes every connection's task on its own loop, and ran
+most before another loop could steal them (34 of an echo benchmark's 128 tasks on one of 8 loops, 10 on another, and
+the crowded loop held up every client it served). Counting is two atomic adds a task; looking is a read of each
+loop's count, only on a loop with two or more live.
 
 **Waking loops to steal, one at a time.** A spawn wakes a sleeping loop to steal it only if no loop is already
 looking for work; a loop woken to look that finds some wakes one more. So a burst spreads over the loops as fast as
@@ -284,23 +295,32 @@ context but its own temp allocator, and async calls in it block its thread. Off 
   does), so a deadline around I/O there passes as soon as the loop is idle.
 - CI on Linux (amd64, arm64), macOS (arm64) and Windows (amd64), with `-sanitize:address` where the platform has it.
 - Benchmarks (`bench/`, beside the same programs in Go, `bench/go`, and Tokio, `bench/tokio`). On an 8-core EPYC VM,
-  Go 1.23 and Tokio 1.x, nanoseconds an operation, medians of runs:
+  Go 1.23 and Tokio 1.x, nanoseconds an operation, medians of five runs (the VM is noisy: a run varies by a third
+  from the next, and spawning a million by half):
 
   | | async | Go | Tokio |
   |---|---|---|---|
-  | spawn and await, one loop | 140 | 230 | 315 |
-  | spawn a million, then await, all loops | 330–450 | 340 | 325 |
-  | yield, one loop | 23 | 62 | 117 |
-  | round trip through unbuffered channels, one loop | 100 | 200 | 340 (mpsc of 1) |
-  | the same, all loops | 105 | 175 | 9 000 |
-  | buffered channel, one way | 24 | 25 | 53 |
-  | uncontended mutex | 7.6 | 7.8 | 28 |
-  | TCP echo over loopback, 64 clients, messages a second | 554 000 | 679 000 | 460 000 |
+  | spawn and await, one loop | 124 | 330 | 523 |
+  | spawn a million, then await, all loops | 240–750 | 720 | 393 |
+  | yield, one loop | 32 | 56 | 242 |
+  | round trip through unbuffered channels, one loop | 118 | 260 | 565 (mpsc of 1) |
+  | the same, all loops | 129 | 272 | 21 000 |
+  | buffered channel, one way | 19 | 30 | 43 |
+  | round trip with a deadline around each receive, one loop | 320 | 502 | 810 |
+  | sleep 1 ms, 100 000 at once, one loop (a sleep) | 1 940 | 1 470 | 471 |
+  | uncontended mutex | 4.5 | 4.4 | 24 |
+  | TCP echo over loopback, 64 clients, messages a second | 361 000 | 334 000 | 228 000 |
 
-  The echo is the one Go wins: its time is mostly the kernel's (TCP, and this VM's netfilter), and what is left is
-  io_uring's wait on a socket with no data yet (a poll armed and a completion posted) against Go's epoll. A send is
-  tried at once before it is given to nbio (most go), which took the echo from 520 000 to here; a receive tried
-  first mostly finds nothing and only adds a system call, so it is not.
+  The echo's time is mostly the kernel's (TCP, and this VM's netfilter). A send is tried at once before it is given
+  to nbio (most go); a receive tried first mostly finds nothing and only adds a system call, so it is not. What took
+  it past Go was starting each connection's task where fewest are live (above): before, a third of the clients
+  shared one loop.
+
+  Sleeping is the one async loses, and it is the price of stacks: each of 100 000 sleeping tasks has one, whose
+  pages fault in as it first runs (a page, or two, each), where Tokio's sleeping future is a hundred bytes in a
+  timer wheel. Timeouts are kept in a heap of the loop's, in nbio, and fired by it, rather than as a timer of the
+  system's each (on macOS, registering one with kqueue is serialized across the process's threads: a loop busy
+  beside eleven others took 100 ms to register 2 000), and the time is read from the vDSO, not by a system call.
 
 ## Order of work
 
@@ -314,4 +334,5 @@ context but its own temp allocator, and async calls in it block its thread. Off 
 6. The blocking pool. (Done.)
 7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks. (Done.)
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
-   started this).
+   started this). (Done: a handler is a task, and fetch on a task drives curl's multi interface
+   itself, on the task's loop, without the blocking pool.)

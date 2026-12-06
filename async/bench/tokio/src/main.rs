@@ -94,6 +94,38 @@ fn main() {
         }
         report("mutex lock+unlock, uncontended", start, 10 * N);
     });
+    one().block_on(async {
+        const SLEEPERS: usize = 100_000;
+        let start = Instant::now();
+        let mut handles = Vec::with_capacity(SLEEPERS);
+        for _ in 0..SLEEPERS {
+            handles.push(tokio::spawn(tokio::time::sleep(std::time::Duration::from_millis(1))));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let ns = start.elapsed().as_nanos() as f64 - 1e6;
+        println!("{:<32} {:8.1} ns/op", "sleep 1 ms, 100k at once (1 loop)", ns / SLEEPERS as f64);
+    });
+    one().block_on(async {
+        // The channel round trip with both ends waiting under a deadline: tokio::time::timeout about each wait.
+        let hour = std::time::Duration::from_secs(3600);
+        let (ping_tx, mut ping_rx) = mpsc::channel::<usize>(1);
+        let (pong_tx, mut pong_rx) = mpsc::channel::<usize>(1);
+        tokio::spawn(async move {
+            while let Ok(Some(v)) = tokio::time::timeout(hour, ping_rx.recv()).await {
+                if pong_tx.send(v).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        for i in 0..N {
+            ping_tx.send(i).await.unwrap();
+            tokio::time::timeout(hour, pong_rx.recv()).await.unwrap().unwrap();
+        }
+        report("chan round trip, deadline (1 loop)", start, N);
+    });
     all().block_on(async {
         const CLIENTS: usize = 64;
         const PER: usize = 5_000;
