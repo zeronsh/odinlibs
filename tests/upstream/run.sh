@@ -16,7 +16,8 @@
 # it fails.
 #
 # What each said goes in the run's summary when there is one ($GITHUB_STEP_SUMMARY). Run by
-# .github/workflows/upstream.yml.
+# .github/workflows/upstream.yml, never with the tests: odin_8645 takes every ephemeral port of the machine it is on. CI's
+# Windows job runs nbio_wake_late_under_load against ours, after the tests (.github/workflows/ci.yml).
 set -u
 name=$1
 mode=$2
