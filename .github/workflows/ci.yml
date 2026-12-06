@@ -57,3 +57,10 @@ jobs:
           for package in bare async http websocket nbio nbio/tests; do
             odin test "$package" -vet-unused
           done
+      # That a loop woken from another thread where every core is busy runs at once, as one woken by an event does, and
+      # not once a quantum ends, as one woken by an APC, upstream's way, does (nbio/PATCHES.md, "A wake from another
+      # thread, late where every core is busy"): the repro, against ours, which must say FIXED. The tests' timing cannot
+      # tell, as their threads run above the machine's other work (raise_for_timing). Alone, after them: it busies every
+      # core, with twice as many threads as there are.
+      - name: wake-under-load
+        run: tests/upstream/run.sh nbio_wake_late_under_load ours

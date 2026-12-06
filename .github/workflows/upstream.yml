@@ -47,7 +47,8 @@ jobs:
           esac
           echo "### Repros on $RUNNER_OS" >>"$GITHUB_STEP_SUMMARY"
           failed=
-          for d in $(ls tests/upstream); do
+          # odin_8645 last: it takes every ephemeral port of the machine while it runs.
+          for d in $(ls tests/upstream | grep -v '^odin_8645$') odin_8645; do
             [ -f "tests/upstream/$d/main.odin" ] || continue
             grep -Eq "^// Platform:(.*[ ,])? *$here *(,|$)" "tests/upstream/$d/main.odin" || continue
             echo "::group::$d"
