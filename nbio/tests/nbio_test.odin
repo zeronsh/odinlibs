@@ -851,6 +851,55 @@ settle :: proc(t: ^testing.T) {
 // asserts, and the operation may be another's by then).
 forget :: proc(_: ^nbio.Operation, op: ^^nbio.Operation) {op^ = nil}
 
+// What fills the room the loop has to give the system at once (see fill_the_loop): reads of a datagram nobody sends.
+Filling :: struct {
+	socket: net.UDP_Socket,
+	reads:  []^nbio.Operation, // each forgotten if it completes after all (see forget)
+	made:   int,
+	buf:    [1]byte,
+}
+
+// The loop's room to give the system at once filled, until what is made next is held back: on Linux io_uring's ring,
+// on kqueue the changes of its next call. Each read made takes room, and keeps it until the loop next gives the system
+// what it has: an entry of the ring each, or a change each for its timer (FILLING_TIMEOUT). Not timeouts: the loop
+// keeps those in a heap of its own, and they take no room at all (nbio/PATCHES.md), so that a test that filled it
+// with them held nothing back. The last read made is held back itself. Where the loop holds nothing back (Windows),
+// nothing is made. Undone by unfill_the_loop.
+fill_the_loop :: proc(t: ^testing.T, f: ^Filling) -> bool {
+	when !LOOP_HOLDS_BACK {
+		return true
+	}
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return false
+	}
+	f.socket = socket
+	f.reads = make([]^nbio.Operation, 1 << 16, context.temp_allocator) // more than any room there is
+	for &op in f.reads {
+		op = nbio.recv_poly(f.socket, {f.buf[:]}, &op, forget, timeout = FILLING_TIMEOUT)
+		f.made += 1
+		if loop_held_back() {
+			return true
+		}
+	}
+	testing.expectf(t, false, "%d reads made, and none held back", f.made)
+	return false
+}
+
+// What fill_the_loop made, removed and done with, and its socket closed after.
+unfill_the_loop :: proc(t: ^testing.T, f: ^Filling) {
+	when !LOOP_HOLDS_BACK {
+		return
+	}
+	for op in f.reads[:f.made] {
+		if op != nil {
+			nbio.remove(op)
+		}
+	}
+	settle(t)
+	net.close(f.socket)
+}
+
 // More operations removed at once than kqueue is given changes in one call: all of them end. Each one's removal deletes
 // its timer, which has fired, and kqueue says each deletion failed by an event: upstream had room for 128 of 256 changes'
 // events, and once more than that failed, kqueue failed every call, and the loop was stuck for good. Meaningful where the

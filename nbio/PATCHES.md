@@ -105,7 +105,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `__tick` (impl_posix.odin:137–178) moves what it held in the overflow into the next call only, and that call waits.
 - **Status:** no issue.
 - **Ours:** what is held in the overflow is given before the wait, by calls that do not wait, as many as that takes.
-- **Test:** `loop_fires_thousands_of_timeouts_on_time`. **Repro:** `nbio_timeouts_held_for_room`.
+- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`tests/timers_test.odin`): reads' timeouts, made once a call's room is full of other reads' (`fill_the_loop`), each a change of its own, time out on time; with the overflow given only with the wait, they were 92 ms late at the median (home-laptop, 2026-12-06). Timeouts take no change since *A timer in the system for every timeout*, below, so the test's timeouts held nothing back once. **Repro:** `nbio_timeouts_held_for_room`.
 
 ### Timers left to macOS's coalescing
 - **Platform:** macOS.
@@ -120,7 +120,8 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - Measured: 0.02 ms late, and an acknowledgement after 5.3 ms.
   - Nothing of the system's is changed, and a loop with nothing due is still woken by nothing.
   - (#116, Neon 3's audit of #68) The tick timer is deleted however the next tick finds the loop. `__tick` no longer returns early, with nothing under way, while it is set, and where `l.pending` is full, its deletion is given to kqueue synchronously rather than spilled into `l.overflow`. Before, it was left set and fired into a later wait.
-- **Tests:** `tests/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_deletes_tick_timer_when_pending_is_full` among them; `./x bench timers` measures it. **Repro:** `nbio_timer_late`. Its 4 ms line holds on CI's runners (8 to 15 ms late); on an idle M5 stock lands either side of it (home-laptop, 2026-12-05: 3 of 10 runs under it, dev-2026-11 and dev-2026-12 alike), so a FIXED from stock there says nothing of upstream.
+- **Tests:** `tests/timers_test.odin`, `loop_is_woken_by_no_timer_of_a_wait_it_woke_from_sooner` and `loop_deletes_tick_timer_when_pending_is_full` among them; `./x bench timers` measures it. `loop_deletes_tick_timer_when_pending_is_full` fills `l.pending` with reads (`fill_the_loop`), each a change, and then waits for as long as it takes: with the deletion where `l.pending` is full taken out, that wait ended after 5.6 µs, on the old timer (home-laptop, 2026-12-06). It once filled `l.pending` with timeouts, which take no change since *A timer in the system for every timeout*, and waited 100 ms, which sets `IDENT_TICK` afresh and so drops the old one's firing: it passed with no deletion at all.
+- **Repro:** `nbio_timer_late`. Its 4 ms line holds on CI's runners (8 to 15 ms late); on an idle M5 stock lands either side of it (home-laptop, 2026-12-05: 3 of 10 runs under it, dev-2026-11 and dev-2026-12 alike), so a FIXED from stock there says nothing of upstream.
 
 ### A removed timeout's timer firing twice
 - **Platform:** macOS, the BSDs.
@@ -154,7 +155,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `__tick` gives the kernel a ring's worth of what it holds per tick, and only once something completes (`_flush_unqueued`, impl_linux.odin:256, :307).
 - **Status:** no issue.
 - **Ours:** `__tick`, `drain_unqueued` and `enqueue` give the kernel everything held before the loop waits, handing the ring over as often as that takes. The kernel bounds by the ring only what is handed at once, not what it has under way. That the ring was full is said once a time, not once per operation per retry.
-- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`tests/timers_test.odin`). **Repro:** `nbio_timeouts_held_for_room`.
+- **Test:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` (`tests/timers_test.odin`): 100 reads with timeouts of 10 ms, made once the ring is full of other reads (`fill_the_loop`) and so held, time out on time; with `drain_unqueued` taken out of `__tick`, 92 ms late at the median. It once filled the ring with timeouts, which take no entry since *A timer in the system for every timeout*, and its near timeouts were held by nothing. **Repro:** `nbio_timeouts_held_for_room`.
 
 ### A removed operation not yet submitted, done all the same of whatever has its number
 - **Platform:** Linux.
@@ -468,7 +469,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `sendfile_callback`, `open_exec` (`impl_linux.odin`), `_associate_handle`, `timeout_and_delete` (`impl_posix.odin`).
 - **Status:** no issue, but for kqueue's `target.send.err`, which upstream fixed itself in release dev-2026-12 (impl_posix.odin:1276 there), as we had.
 - **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
-- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`tests/open_linux_test.odin`).
+- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`tests/open_linux_test.odin`), whose open is held behind a ring full of reads (`fill_the_loop`), and which fails with `open_exec` cloning the path on every try.
 
 ### A timer in the system for every timeout (odinlibs)
 - **Platform:** macOS and the BSDs (kqueue), Linux (io_uring); shown on macOS. Windows kept its timeouts in a tree of its own already.
@@ -476,7 +477,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** each `timeout_exec` (impl_posix.odin:1101, impl_linux.odin).
 - **Status:** no issue.
 - **Ours (marked `ODINLIBS:`):** a loop keeps its timeouts in a heap, soonest first (`Event_Loop.timers`, `timers_*` in impl.odin; `Timeout._due` and `._slot`). Each tick calls back those due first (a tick that called any back does not wait), waits no longer than until the soonest, through the one timer a tick's wait already has (on macOS `IDENT_TICK`, `NOTE_CRITICAL`), and calls back those due after its wait. `remove` and `cancel` take a timeout out of the heap and complete it as a removed operation next tick. Timeouts linked to other operations are unchanged. 100,000 tasks of odinlibs/async each sleeping 1 ms at once took 3.1 µs a sleep, where they took 6.2 µs.
-- **Tests:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` under the whole suite on macOS (8 runs in 8, where it failed every run); `loop_fires_timeouts_in_order_and_none_removed` (`tests/timers_test.odin`), of the heap's order and removal.
+- **Tests:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` under the whole suite on macOS (8 runs in 8, where it failed every run); `loop_fires_timeouts_in_order_and_none_removed` (`tests/timers_test.odin`), of the heap's order and removal. Since timeouts take no room, a test that fills the room a loop gives the system at once (io_uring's ring, a kevent call's changes) fills it with reads (`fill_the_loop`, `tests/nbio_test.odin`): `loop_holds_no_timeout_for_want_of_room_in_the_ring`, `loop_deletes_tick_timer_when_pending_is_full` and `open_retried_behind_full_ring_leaks_no_path` filled it with timeouts, and held nothing back.
 
 ### The time read by a system call, on Linux (odinlibs)
 - **Platform:** Linux.
