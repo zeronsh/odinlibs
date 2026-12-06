@@ -256,7 +256,8 @@ process's, outliving any one `run`: a thread is started when a job is queued and
 `blocking_options.max_threads` (512), and ends once idle for `idle_timeout` (10 s). The job, its arguments and room
 for its results are one heap allocation, outside the task's stack, so that a task may leave it: a cancelled task
 stops waiting at once, but the thread runs `p` to its end, because a thread cannot be stopped safely, and its result
-is dropped; a job left before it started is not run at all. Who frees the job is settled by one atomic state
+is dropped. A job left before it started runs all the same: `p` runs once, always, so that what it was handed to
+clean up (as `http.fetch` hands it its transfer) is cleaned up. Who frees the job is settled by one atomic state
 (queued, running, done, abandoned): the task once done, the worker once abandoned. `p` runs with the caller's
 context but its own temp allocator, and async calls in it block its thread. Off a task, `blocking` calls `p` there.
 

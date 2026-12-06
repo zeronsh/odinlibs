@@ -40,6 +40,9 @@ global_init :: proc "contextless" () {
 // out of time returns at once, while the transfer is aborted on the pool at curl's next progress callback. Off a task
 // it blocks the thread, bounded by the thread's async.timeout if it has one. The response is allocated with
 // `allocator`.
+//
+// On macOS, the system's libcurl waits with select(), and fails (.Failed) any transfer whose socket's descriptor is
+// 1024 or more: a process holding a thousand connections cannot fetch there.
 fetch :: proc(request: Fetch_Request, allocator := context.allocator) -> (response: Fetch_Response, err: Fetch_Error) {
 	job := fetch_job_make(request) or_return
 	result, why := async.blocking(fetch_perform, job)

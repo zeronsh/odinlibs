@@ -108,4 +108,9 @@ blocking_survives_cancellation_at_random :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect_value(t, completed + left, 2000)
 	testing.expectf(t, left > 0 && completed > 0, "completed %d, left %d", completed, left)
+	// Every call runs, once, whether its task waited for it or not, and whether it had started or not.
+	for i := 0; i < 1000 && sync.atomic_load(&ran) < 2000; i += 1 {
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect_value(t, sync.atomic_load(&ran), 2000)
 }

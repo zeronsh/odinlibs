@@ -153,8 +153,9 @@ out.append(group("run", run_names, """// Runs `p(args..)` as the first task of a
 out.append("")
 out.append(group("blocking", blocking_names, """// Runs `p(args..)` on the blocking pool, a plain thread, and suspends the task until it returns, with its results: for
 // C libraries that block and long CPU work, which would hold up every task on the loop. Off a task, calls `p` there.
-// Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end
-// if it has started, as a thread cannot be stopped safely, and its results are dropped. `p` runs with the caller's
+// Interrupted (cancelled, or past its deadline), the task stops waiting at once, with why; `p` still runs to its end,
+// as a thread cannot be stopped safely, and its results are dropped. `p` runs once, always, even if left before it
+// started. `p` runs with the caller's
 // context but for its temp allocator; async calls in it block that thread. In a deterministic runtime it calls `p`
 // in place, on the task."""))
 open("async/spawn_generated.odin", "w").write("\n".join(out))

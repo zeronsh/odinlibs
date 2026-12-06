@@ -119,24 +119,28 @@ fetch_off_a_task_keeps_the_threads_deadline :: proc(t: ^testing.T) {
 	testing.expectf(t, took >= 140 * time.Millisecond && took < 2 * time.Second, "took %v", took) // curl's progress callback comes about every second at worst
 }
 
-// A thousand connections at once, each held 100 ms by its handler: served side by side on a few threads, not one
-// after another nor a thread each.
+// Hundreds of connections at once, each held 300 ms by its handler: served side by side on a few threads, not one
+// after another nor a thread each. (Dialled 50 at a time: macOS resets what overflows a listen backlog of 128. And
+// held to 400: past 1024 descriptors the other tests' fetches fail on macOS, its libcurl waiting with select().)
 @(test)
 server_holds_many_connections_at_once :: proc(t: ^testing.T) {
-	CLIENTS :: 1000
+	CLIENTS :: 400
 	@(static) answered: int
 	@(static) took: time.Duration
 	answered = 0
 	err := async.run(proc() {
 		endpoint, server, ok := start_server(proc(_: ^Request, response: ^Response) {
-			async.sleep(100 * time.Millisecond)
+			async.sleep(300 * time.Millisecond)
 			respond_text(response, 200, "ok")
 		})
 		assert(ok)
 		defer async.cancel(server)
 		start := time.now()
 		clients: [CLIENTS]async.Task(async.Nothing)
-		for &c in clients {
+		for &c, i in clients {
+			if i > 0 && i % 50 == 0 {
+				async.sleep(5 * time.Millisecond)
+			}
 			c = async.go(proc(endpoint: net.Endpoint) {
 				async.timeout(10 * time.Second)
 				socket, err := async.dial_tcp(endpoint)
@@ -170,7 +174,7 @@ server_holds_many_connections_at_once :: proc(t: ^testing.T) {
 	}, opts = {loops = 2})
 	testing.expect_value(t, err, async.Error.None)
 	testing.expect_value(t, answered, CLIENTS)
-	testing.expectf(t, took < 3 * time.Second, "%d connections held 100 ms each took %v", CLIENTS, took)
+	testing.expectf(t, took < 3 * time.Second, "%d connections held 300 ms each took %v", CLIENTS, took)
 }
 
 // A request that never finishes its head is answered 408 once the request timeout passes.

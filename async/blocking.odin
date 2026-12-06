@@ -28,7 +28,7 @@ Blocking_Job :: struct {
 
 // Queued -> Running -> Done, by the worker; or Queued or Running -> Abandoned, by the task interrupted. Whichever of
 // the worker and the task finds the other has finished with it frees the job: the task once Done, the worker once
-// Abandoned.
+// Abandoned. An abandoned job runs all the same: what is given to `blocking` runs once, always.
 @(private)
 Blocking_State :: enum u32 {
 	Queued,
@@ -147,6 +147,7 @@ pool_worker :: proc() {
 			if !woken && pool.head == nil {
 				pool.threads -= 1
 				sync.mutex_unlock(&pool.mutex)
+				thread_end() // the event loop its jobs' I/O made, if they made any
 				return
 			}
 			continue
@@ -165,7 +166,10 @@ pool_worker :: proc() {
 @(private = "file")
 pool_run :: proc(job: ^Blocking_Job) {
 	if _, ok := sync.atomic_compare_exchange_strong(&job.state, Blocking_State.Queued, Blocking_State.Running); !ok {
-		blocking_free(job) // abandoned before it started: not run at all
+		// Abandoned before it started: run all the same, as every procedure given to `blocking` is, once, so that
+		// what it was given to clean up (a caller that stopped waiting may have left it that) is cleaned up.
+		pool_call(job)
+		blocking_free(job)
 		return
 	}
 	pool_call(job)

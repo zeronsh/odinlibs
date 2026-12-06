@@ -9,6 +9,7 @@ import "core:time"
 @(test)
 thread_deadline_bounds_blocking_calls :: proc(t: ^testing.T) {
 	testing.expect(t, !in_task())
+	defer thread_end() // the event loop its I/O calls made
 	LIMIT :: 30 * time.Millisecond
 	within :: proc(t: ^testing.T, what: string, start: time.Time) {
 		took := time.since(start)

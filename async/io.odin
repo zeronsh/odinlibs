@@ -17,22 +17,20 @@ import "../nbio"
 
 // A TCP socket listening on the endpoint, for `accept_tcp`.
 listen_tcp :: proc(endpoint: net.Endpoint, backlog := 1000) -> (socket: net.TCP_Socket, err: net.Network_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return {}, net.Create_Socket_Error.Insufficient_Resources
 	}
 	socket, err = nbio.listen_tcp(endpoint, backlog)
-	io_loop_end(off_task)
 	return
 }
 
 // A UDP socket bound to the address and port, for `recv_udp` and `send_udp`.
 make_bound_udp_socket :: proc(address: net.Address, port: int) -> (socket: net.UDP_Socket, err: net.Network_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return {}, net.Create_Socket_Error.Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	family: net.Address_Family = .IP4
 	if _, v6 := address.(net.IP6_Address); v6 {
 		family = .IP6
@@ -47,11 +45,10 @@ make_bound_udp_socket :: proc(address: net.Address, port: int) -> (socket: net.U
 
 // Waits for a connection, and returns it.
 accept_tcp :: proc(listener: net.TCP_Socket) -> (client: net.TCP_Socket, source: net.Endpoint, err: net.Accept_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return {}, {}, .Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_accept(listener, io_done))
 	client, source, err = r.accept.client, r.accept.client_endpoint, r.accept.err
 	if why != nil && (err != nil || client == {}) {
@@ -62,11 +59,10 @@ accept_tcp :: proc(listener: net.TCP_Socket) -> (client: net.TCP_Socket, source:
 
 // Connects to the endpoint.
 dial_tcp_from_endpoint :: proc(endpoint: net.Endpoint) -> (socket: net.TCP_Socket, err: net.Network_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return {}, net.Create_Socket_Error.Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_dial(endpoint, io_done))
 	socket, err = r.dial.socket, r.dial.err
 	if why != nil && (err != nil || socket == {}) {
@@ -89,11 +85,10 @@ recv_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_R
 	if len(buf) == 0 {
 		return 0, .Invalid_Argument
 	}
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, .Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_recv(socket, {buf}, io_done))
 	n = r.recv.received
 	err, _ = r.recv.err.(net.TCP_Recv_Error)
@@ -108,11 +103,10 @@ recv_udp :: proc(socket: net.UDP_Socket, buf: []byte) -> (n: int, from: net.Endp
 	if len(buf) == 0 {
 		return 0, {}, .Invalid_Argument
 	}
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, {}, .Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_recv(socket, {buf}, io_done))
 	n, from = r.recv.received, r.recv.source
 	err, _ = r.recv.err.(net.UDP_Recv_Error)
@@ -136,11 +130,10 @@ send_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_S
 	if sent == len(buf) {
 		return sent, nil
 	}
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return sent, .Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_send(socket, {buf[sent:]}, io_done))
 	n = sent + r.send.sent
 	err, _ = r.send.err.(net.TCP_Send_Error)
@@ -152,11 +145,10 @@ send_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_S
 
 // Sends `buf` as one datagram, to `to`.
 send_udp :: proc(socket: net.UDP_Socket, buf: []byte, to: net.Endpoint) -> (n: int, err: net.UDP_Send_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, .Insufficient_Resources
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_send(socket, {buf}, io_done, to))
 	n = r.send.sent
 	err, _ = r.send.err.(net.UDP_Send_Error)
@@ -173,11 +165,10 @@ send :: proc {
 
 // Waits until the socket can be received from, or sent to. Cancelled, it says .Error; past the deadline, .Timeout.
 poll :: proc(socket: nbio.Any_Socket, event: nbio.Poll_Event) -> nbio.Poll_Result {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return .Error
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_poll(socket, event, io_done))
 	if why != nil && r.poll.result != .Ready {
 		return .Timeout if why == .Timeout else .Error
@@ -187,22 +178,20 @@ poll :: proc(socket: nbio.Any_Socket, event: nbio.Poll_Event) -> nbio.Poll_Resul
 
 // Closes a socket or a file. Never interrupted: what closes, closes.
 close :: proc(subject: nbio.Closable) -> nbio.FS_Error {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return .Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, _ := io_run(nbio.prep_close(subject, io_done), interruptible = false)
 	return r.close.err
 }
 
 // Opens a file, relative to `dir`.
 open :: proc(path: string, mode: nbio.File_Flags = {.Read}, perm: nbio.Permissions = nbio.Permissions_Default_File, dir: nbio.Handle = nbio.CWD) -> (handle: nbio.Handle, err: nbio.FS_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return NO_HANDLE, .Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_open(path, io_done, mode, perm, dir))
 	handle, err = r.open.handle, r.open.err
 	if why != nil && err != nil {
@@ -216,11 +205,10 @@ read :: proc(handle: nbio.Handle, offset: int, buf: []byte, all := false) -> (n:
 	if len(buf) == 0 {
 		return 0, nil
 	}
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, .Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_read(handle, offset, buf, io_done, all))
 	n, err = r.read.read, r.read.err
 	if why != nil && err != .EOF && (n == 0 || (all && n < len(buf))) {
@@ -234,11 +222,10 @@ write :: proc(handle: nbio.Handle, offset: int, buf: []byte) -> (n: int, err: nb
 	if len(buf) == 0 {
 		return 0, nil
 	}
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, .Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_write(handle, offset, buf, io_done))
 	n, err = r.write.written, r.write.err
 	if why != nil && n < len(buf) {
@@ -249,11 +236,10 @@ write :: proc(handle: nbio.Handle, offset: int, buf: []byte) -> (n: int, err: nb
 
 // What a file is, and how large.
 stat :: proc(handle: nbio.Handle) -> (type: nbio.File_Type, size: i64, err: nbio.FS_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return .Undetermined, 0, .Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_stat(handle, io_done))
 	type, size, err = r.stat.type, r.stat.size, r.stat.err
 	if why != nil && err != nil {
@@ -265,11 +251,10 @@ stat :: proc(handle: nbio.Handle) -> (type: nbio.File_Type, size: i64, err: nbio
 // Sends `nbytes` of a file from `offset`, all of it by default, over the socket: by the system's own means where it
 // has them. On an error, `sent` says how much went.
 sendfile :: proc(socket: net.TCP_Socket, file: nbio.Handle, offset := 0, nbytes := nbio.SEND_ENTIRE_FILE) -> (sent: int, err: nbio.Send_File_Error) {
-	off_task, ok := io_loop()
+	ok := io_loop()
 	if !ok {
 		return 0, nbio.FS_Error.Allocation_Failed
 	}
-	defer io_loop_end(off_task)
 	r, why := io_run(nbio.prep_sendfile(socket, file, io_done, offset, nbytes))
 	sent, err = r.sendfile.sent, r.sendfile.err
 	if why != nil && err != nil {
@@ -325,19 +310,30 @@ Io :: struct {
 	why:    Error,
 }
 
-// The loop the caller's operations run on: its task's, or, off a task, the thread's own, made if it has none and let
-// go of by io_loop_end.
+// The loop the caller's operations run on: its task's, or, off a task, the thread's own, made on its first call and
+// kept until thread_end. Not one per call: on Windows a socket stays tied to the completion port of the loop it was
+// first used on, and its completions would go to a port since closed; and a loop made per call costs a ring each time.
 @(private = "file")
-io_loop :: proc() -> (off_task: bool, ok: bool) {
-	if current_task() != nil {
-		return false, true
+io_loop :: proc() -> (ok: bool) {
+	if current_task() != nil || tl_io_loop_held {
+		return true
 	}
-	return true, nbio.acquire_thread_event_loop() == nil
+	if nbio.acquire_thread_event_loop() != nil {
+		return false
+	}
+	tl_io_loop_held = true
+	return true
 }
 
-@(private = "file")
-io_loop_end :: proc(off_task: bool) {
-	if off_task {
+@(private = "file", thread_local)
+tl_io_loop_held: bool
+
+// Off a task: lets go of what this thread's calls kept, its event loop, made by its first I/O call. For a thread that
+// made I/O calls off a task, before it ends (the blocking pool's threads do so themselves); nothing if it made none.
+// Its sockets and files stay open, but should not be used from this thread again.
+thread_end :: proc() {
+	if tl_io_loop_held {
+		tl_io_loop_held = false
 		nbio.release_thread_event_loop()
 	}
 }
