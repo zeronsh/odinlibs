@@ -57,6 +57,115 @@ mutex_guard :: proc(m: ^Mutex) -> bool {
 	return true
 }
 
+// A reader-writer lock: many hold it shared, or one alone. Handed over in the order it was waited for, so a writer
+// waiting holds back readers that come after it, and neither starves.
+RW_Mutex :: struct {
+	readers: int, // holding it shared
+	writer:  bool, // holding it alone
+	queue:   Wait_Queue,
+}
+
+rw_mutex_lock :: proc(rw: ^RW_Mutex) {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	if !rw.writer && rw.readers == 0 && rw.queue.head == nil {
+		rw.writer = true
+		sync.atomic_mutex_unlock(&rw.queue.mutex)
+		return
+	}
+	w: Waiter
+	wait_prepare(&rw.queue, &w, cancellable = false)
+	sync.atomic_mutex_unlock(&rw.queue.mutex)
+	wait_sleep(&w, cancellable = false) // woken holding it
+}
+
+rw_mutex_try_lock :: proc(rw: ^RW_Mutex) -> bool {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	defer sync.atomic_mutex_unlock(&rw.queue.mutex)
+	if !rw.writer && rw.readers == 0 && rw.queue.head == nil {
+		rw.writer = true
+		return true
+	}
+	return false
+}
+
+rw_mutex_unlock :: proc(rw: ^RW_Mutex) {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	assert(rw.writer, "async.RW_Mutex: unlocked, not held alone")
+	rw.writer = false
+	woken := rw_mutex_hand_over(rw)
+	sync.atomic_mutex_unlock(&rw.queue.mutex)
+	wait_notify_all(woken)
+}
+
+rw_mutex_shared_lock :: proc(rw: ^RW_Mutex) {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	if !rw.writer && rw.queue.head == nil {
+		rw.readers += 1
+		sync.atomic_mutex_unlock(&rw.queue.mutex)
+		return
+	}
+	w: Waiter
+	w.shared = true
+	wait_prepare(&rw.queue, &w, cancellable = false)
+	sync.atomic_mutex_unlock(&rw.queue.mutex)
+	wait_sleep(&w, cancellable = false)
+}
+
+rw_mutex_try_shared_lock :: proc(rw: ^RW_Mutex) -> bool {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	defer sync.atomic_mutex_unlock(&rw.queue.mutex)
+	if !rw.writer && rw.queue.head == nil {
+		rw.readers += 1
+		return true
+	}
+	return false
+}
+
+rw_mutex_shared_unlock :: proc(rw: ^RW_Mutex) {
+	sync.atomic_mutex_lock(&rw.queue.mutex)
+	assert(rw.readers > 0, "async.RW_Mutex: shared_unlocked, not held shared")
+	rw.readers -= 1
+	woken := rw_mutex_hand_over(rw)
+	sync.atomic_mutex_unlock(&rw.queue.mutex)
+	wait_notify_all(woken)
+}
+
+@(deferred_in = rw_mutex_unlock)
+rw_mutex_guard :: proc(rw: ^RW_Mutex) -> bool {
+	rw_mutex_lock(rw)
+	return true
+}
+
+@(deferred_in = rw_mutex_shared_unlock)
+rw_mutex_shared_guard :: proc(rw: ^RW_Mutex) -> bool {
+	rw_mutex_shared_lock(rw)
+	return true
+}
+
+// Gives the lock to whoever waits first, if it can be: a writer once it is free, or the readers at the head of the
+// queue while no writer holds it. They are the caller's to wake, once it has let go of the queue's lock.
+@(private = "file")
+rw_mutex_hand_over :: proc(rw: ^RW_Mutex) -> (woken: ^Waiter) {
+	last: ^Waiter
+	for w := rw.queue.head; w != nil && !rw.writer; w = rw.queue.head {
+		if w.shared {
+			rw.readers += 1
+		} else if rw.readers == 0 {
+			rw.writer = true
+		} else {
+			break
+		}
+		wait_pop(&rw.queue)
+		if last != nil {
+			last.next = w
+		} else {
+			woken = w
+		}
+		last = w
+	}
+	return
+}
+
 // Waits to be signalled, with `m` unlocked meanwhile, and locks it again before returning, however the wait ended.
 // It may be woken with nothing signalled: wait in a loop on what it waits for.
 Cond :: struct {
@@ -236,18 +345,38 @@ once_do :: proc {
 
 lock :: proc {
 	mutex_lock,
+	rw_mutex_lock,
 }
 
 unlock :: proc {
 	mutex_unlock,
+	rw_mutex_unlock,
 }
 
 try_lock :: proc {
 	mutex_try_lock,
+	rw_mutex_try_lock,
 }
 
 guard :: proc {
 	mutex_guard,
+	rw_mutex_guard,
+}
+
+shared_lock :: proc {
+	rw_mutex_shared_lock,
+}
+
+shared_unlock :: proc {
+	rw_mutex_shared_unlock,
+}
+
+try_shared_lock :: proc {
+	rw_mutex_try_shared_lock,
+}
+
+shared_guard :: proc {
+	rw_mutex_shared_guard,
 }
 
 // What every primitive waits in: its waiters, first come first woken, under a spin lock held only to queue and
@@ -266,6 +395,7 @@ Waiter :: struct {
 	task:       ^Task_Impl,
 	futex:      sync.Futex, // a thread's: 1 once woken
 	woken:      bool, // taken off the queue by a waker, under its lock: the wake is on its way
+	shared:     bool, // an RW_Mutex's reader
 	why:        Error, // taken off by an interruption instead
 }
 

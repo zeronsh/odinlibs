@@ -32,7 +32,8 @@ serve :: proc() {
 	listener, err := async.listen_tcp({net.IP4_Any, 8080})
 	if err != nil { return }
 	for {
-		client := async.accept(listener) or_break
+		client, _, accept_err := async.accept_tcp(listener)
+		if accept_err != nil { break }
 		async.go(handle, client) // a child of serve; serve's return waits for it
 	}
 }
@@ -56,6 +57,27 @@ a := async.go(fetch, "https://a.example")
 b := async.go(fetch, "https://b.example")
 body_a, err_a := async.await(a)
 body_b, err_b := async.await(b)
+```
+
+Workers on a channel, and a select between their results and a quit signal:
+
+```odin
+jobs, _ := async.chan_make(int, 64)
+results, _ := async.chan_make(int)
+for _ in 0 ..< 4 {
+	async.go(proc(jobs, results: async.Chan(int)) {
+		for {
+			job := async.chan_recv(jobs) or_break // .Closed once closed and drained
+			async.chan_send(results, job * job) or_break
+		}
+	}, jobs, results)
+}
+...
+r: int
+switch async.select(async.recv_case(results, &r), async.recv_case(quit, nil)) or_break {
+case 0: // got r
+case 1: return
+}
 ```
 
 The whole surface:
@@ -176,10 +198,23 @@ loop's port to the operation's own loop, so a task may use a socket on whichever
 
 ## Synchronisation
 
-`Mutex`, `Cond`, `Sema` and the rest park the task (or the thread, off a task) in an intrusive wait list. They work
-across loops: a wake to another loop goes through its inbox. Waiting honours cancellation and deadlines, except for
-`Mutex` (a lock is never abandoned halfway; hold times are short by contract). `Chan(T)` is bounded or unbounded,
-closable, and `select` waits on several sends and receives, and an optional deadline.
+`Mutex`, `RW_Mutex`, `Cond`, `Sema`, `Wait_Group`, `Event` and `Once`, in core:sync's names, park the task (or the
+thread, off a task) in an intrusive wait queue: a waiter lives on the waiting stack, queued under a spin lock that
+is held only to queue and dequeue. A task says it waits (park_begin) before the lock is let go of, so a waker on any
+thread finds it waiting and no wake is lost; a waker takes the waiter off the queue and marks it woken under the
+lock, and an interruption takes it off only if no waker did, so a wait ends by exactly one of them. Locks are handed
+over in the order they were waited for. Waiting honours cancellation and deadlines, except for the locks (a lock is
+never given up halfway; hold times are short by contract).
+
+`Chan(T)` is a rendezvous (no buffer), bounded, or `UNBOUNDED` (a ring that doubles; a send fails only for want of
+memory), and closable: receives drain what was buffered, then end with `.Closed`. `chan_send` and `chan_recv` are
+`select` with one case. `select` takes every channel's lock at once, in order of address, so that looking at the cases
+and queueing on them is one step; when none is ready it queues a waiter per case and waits. A peer that finds one of
+them claims the whole select by a compare-and-swap on its `chosen`, moves the value straight between the two stacks
+(or through the buffer), and wakes it; waiters of a select already claimed are dropped on the way. Only peers and an
+interruption (on the select's own thread, once suspended) ever claim a waiting select, so a claim is never undone.
+Ready cases are taken in a random order, so that none starves; a case that can go ahead at once always does, even
+past a deadline. A deadline is the task's own, as everywhere (`timeout`); `try_select` never waits.
 
 ## Blocking work
 
@@ -207,8 +242,7 @@ and its result is dropped.
 3. The scheduler: `run`, `go`, `await`, `yield`, `sleep`, cancellation, deadlines, structured lifetimes, stealing.
    (Done.)
 4. `nbio.cancel`, then I/O calls on every operation, on and off tasks. (Done: the calls above.)
-5. Sync primitives and channels. (`Mutex`, `Cond`, `Sema`, `Wait_Group`, `Event`, `Once` done; `RW_Mutex`, `Chan` and
-   `select` to come.)
+5. Sync primitives and channels. (Done.)
 6. The blocking pool.
 7. Deadlock reports, the overflow handler, deterministic mode, stress and benchmarks.
 8. `odinlibs/http` and `odinlibs/websocket` on async, then Rivet's actors on it (fixing the action timeout that
