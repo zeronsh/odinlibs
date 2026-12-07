@@ -26,39 +26,45 @@
 // waits as the system does is late as the system's waits are, and one that does not is on time whatever the clock. The
 // loop is late as the system was at LATE / 2 or more: half the least each of the round's system waits was late. Not half
 // of how late they were: on a coarse clock that is wherever in the clock's period a wait ends, 0 to 13 ms on the
-// runners, and stock's with it, so that half of one wait's would be a bar stock's missed by chance. Prints one line and
-// exits 0 (judge, below):
-//   - "BROKEN: ..." if the loop's timeouts were LATE late or more at the median of all rounds, whatever the clock; or if,
-//     of COARSE coarse rounds or more, it was late as the system was in most.
+// runners, and stock's with it, so that half of one wait's would be a bar stock's missed by chance.
+//
+// A run is shown where enough of its rounds were coarse (SHOWN_AT): on Windows most of them, 41 of 81; on macOS 9.
+// Prints one line and exits 0 (judge, below):
+//   - "BROKEN: ..." if the loop's timeouts were LATE late or more at the median of all rounds, whatever the clock; or if
+//     the run was shown and the loop was late as the system in more of its coarse rounds than not.
 //   - "FIXED: ..." otherwise.
-// Where there were fewer than COARSE coarse rounds a line before it says so ("UNSHOWN: ..."): the system did not delay
-// its waits as the bug needs for long enough to show it, and a FIXED from stock then shows nothing, of stock or of
-// upstream (tests/upstream/run.sh). Ours is held to FIXED either way: to the line at the median of all rounds, and to
-// being on time in most coarse ones.
+// Where the run was not shown a line before it says so ("UNSHOWN: ..."): the system did not delay its waits as the bug
+// needs for enough of the run, and a FIXED from stock then shows nothing, of stock or of upstream: tests/upstream/run.sh
+// takes it as neither the control failing nor fixed upstream, against the release or the newest nightly alike. Ours is
+// held to FIXED either way: to the line at the median of all rounds, and to being on time in at least half the coarse
+// ones. A tie is FIXED: BROKEN says the loop waits as the system does, which wants more coarse rounds for it than
+// against, and ours is held to no more than half.
 //
-// The wait beside is Windows's, for a clock that changes between waits. Without it, a clock coarse at each wait of the
-// system's and fine at each of the loop's, as the nightly's medians had it, made every round coarse and the loop on time
-// in each, FIXED; and one that changed every wait or two had stock FIXED in a third to four fifths of runs (a simulation
-// of the judgement, 4,000 runs each of clocks coarse for 1.5 to 80 waits at a time and fine for 1.5 to 40, the coarse
-// clock's lateness the same for each wait or anywhere in its period). With it, stock was FIXED in none of those runs,
-// and ours BROKEN in none: a clock that changes as often makes few rounds coarse, and the repro says UNSHOWN. On macOS a
-// timer that is not critical, set beside the loop's, is coalesced with it: stock's were then 2.0 ms late on an idle M5,
-// where they are 6.6 to 7.6 ms alone, and no round was coarse. macOS's coalescing does not come and go as the runners'
-// clock does, and before and after do there.
+// On GitHub's hosted Windows runners this is expected to be UNSHOWN. Their clock goes from fine to coarse and back within
+// a run, and stock's lateness does not follow the system's waits round by round there, as it does on a clock that stays
+// coarse: on PR #5's CI a nightly's stock had 10 coarse rounds of 81, judged then by 9, and was under 2 ms late in 7 of
+// them, where the system's waits before it, after it and beside it were each 4 ms late or more; FIXED, "fixed upstream",
+// where it was BROKEN on macOS in the same run. Much of those waits' lateness is likely the runner's scheduling, not its
+// clock. So the Windows control holds only where the clock is coarse for most of the run, as on a machine left at the
+// system's own 15.6 ms (WING-PC), and on the runners it informs. Before that, judged by the medians of the loop's and of
+// the system's over the run, stock was FIXED against 6.37 ms and UNSHOWN at 5.16 against 1.96.
 //
-// COARSE is 9: of a majority of 9 or more, a loop late as the system in each coarse round with a chance of 0.9 misses
-// with one of under 0.001 (0.8: 0.02), and one late so with a chance of 0.05 reaches with one of 0.00003. N is 81
-// rather than 21 or 61, that a clock coarse a fifth to a third of the time, in stretches, gives COARSE coarse rounds in
-// more runs. On WING-PC (Windows 11) a run takes some 5 s; stock was BROKEN, its timeouts and the system's waits some
-// 12 ms late, as late in 80 or 81 rounds of 80 or 81 coarse; ours FIXED, 0.47 to 0.54 ms late at the median, 2 ms late
-// or more in 0 to 3 of 80 or 81 coarse rounds; ours without its timer BROKEN. With the repro's own process asking for a
-// fine clock and giving it up again every 300 ms, as a runner's clock goes, stock was BROKEN from 23 to 25 coarse
-// rounds, as late in each, though 33 to 80 µs late at the median of all (which the medians alone took for FIXED); ours
-// FIXED, 2 ms late in 0 or 1 of 26; every 60 ms, UNSHOWN, 0 to 2 rounds coarse. On home-laptop (M5) stock was BROKEN,
-// 6.6 to 7.6 ms late at the median, as late in 30 to 41 of 38 to 49 coarse rounds; ours FIXED, on time in each of 36 to
-// 51; in the background (taskpolicy -b), where macOS coalesces as on CI, stock some 185 ms late in each of 81 coarse
-// rounds, a run 34 s, and ours on time in each. Anything else is the repro's own failure. Run by
-// .github/workflows/upstream.yml, through tests/upstream/run.sh, against stock core:nbio and against ours.
+// The wait beside is Windows's, for a clock that changes between waits: without it, a clock coarse at each wait of the
+// system's and fine at each of the loop's made every round coarse and the loop on time in each, FIXED (a simulation of
+// the judgement). On macOS a timer that is not critical, set beside the loop's, is coalesced with it: stock's were then
+// 2.0 ms late on an idle M5, where they are 6.6 to 7.6 ms alone, and no round was coarse. macOS's coalescing does not
+// come and go as the runners' clock does, and before and after do there. Its 9: of a majority of 9 or more, a loop late
+// as the system in each coarse round with a chance of 0.9 misses with one of under 0.001, and one late so with a chance
+// of 0.05 reaches with one of 0.00003.
+//
+// On WING-PC (Windows 11) a run takes some 5 s; stock is BROKEN, its timeouts and the system's waits some 12 ms late, as
+// late as the system in every coarse round of 80 or 81; ours FIXED, some 0.5 ms late at the median, 2 ms late or more in
+// at most 3 coarse rounds; ours without its timer BROKEN. With the repro's own process asking for a fine clock and giving
+// it up again every 300 ms, some 25 rounds of 81 were coarse: UNSHOWN. On home-laptop (M5) stock was BROKEN, 6.6 to 7.6
+// ms late at the median, as late in 30 to 41 of 38 to 49 coarse rounds; ours FIXED, on time in each of 36 to 51; in the
+// background (taskpolicy -b), where macOS coalesces as on CI, stock some 185 ms late in each of 81 coarse rounds, a run
+// 34 s, and ours on time in each. Anything else is the repro's own failure. Run by .github/workflows/upstream.yml,
+// through tests/upstream/run.sh, against stock core:nbio and against ours.
 package nbio_timer_late
 
 import "core:fmt"
@@ -75,7 +81,8 @@ import "core:time"
 N :: 81 // rounds
 WAIT :: 20 * time.Millisecond
 LATE :: 4 * time.Millisecond // the loop's at the median of all rounds, BROKEN at this; each system wait's in a coarse round
-COARSE :: 9 // coarse rounds, at the least, for the loop to be judged by them
+// Coarse rounds, at the least, for a run to be shown (see above): on Windows most of them, on macOS 9.
+SHOWN_AT :: (N + 1) / 2 when ODIN_OS == .Windows else 9
 
 Judged :: struct {
 	broken, shown:   bool,
@@ -88,7 +95,7 @@ BESIDE :: ODIN_OS == .Windows
 
 // The loop's timeouts judged, `late[i]` late, each between the system's own waits `own[i]` and `own[i + 1]`, and, if
 // `during` is given, beside `during[i]`, made on another thread as it was.
-judge :: proc(late, own: []time.Duration, during: []time.Duration = nil) -> (j: Judged) {
+judge :: proc(late, own: []time.Duration, during: []time.Duration = nil, shown_at := SHOWN_AT) -> (j: Judged) {
 	assert(len(own) == len(late) + 1 && (during == nil || len(during) == len(late)))
 	for l, i in late {
 		if own[i] < LATE || own[i + 1] < LATE || (during != nil && during[i] < LATE) {
@@ -102,7 +109,7 @@ judge :: proc(late, own: []time.Duration, during: []time.Duration = nil) -> (j: 
 	sorted := slice.clone(late, context.temp_allocator)
 	slice.sort(sorted)
 	j.median = sorted[len(sorted) / 2]
-	j.shown = j.coarse >= COARSE
+	j.shown = j.coarse >= shown_at
 	j.broken = j.median >= LATE || (j.shown && 2 * j.as_late > j.coarse)
 	return
 }
@@ -181,7 +188,7 @@ main :: proc() {
 	slice.sort(sorted_own)
 	said := fmt.tprintf("timeouts of %v fired a median %v late; in %d of %d rounds the system's own waits of as long, made as stock makes its, either side of the loop's timeout%s, were %v late or more, and in %d of those the loop's %v late or more (the system's own a median %v late, least %v, most %v)", WAIT, j.median, j.coarse, N, " and beside it" if BESIDE else "", LATE, j.as_late, LATE / 2, sorted_own[N / 2], sorted_own[0], sorted_own[N])
 	if !j.shown {
-		fmt.printfln("UNSHOWN: in %d of %d rounds the system's own waits of %v either side%s were %v late or more, fewer than %d: it did not delay them as the bug needs, and a loop's on time shows nothing", j.coarse, N, WAIT, " and beside" if BESIDE else "", LATE, COARSE)
+		fmt.printfln("UNSHOWN: in %d of %d rounds the system's own waits of %v either side%s were %v late or more, fewer than %d: it did not delay them as the bug needs for enough of the run, and a loop's on time shows nothing", j.coarse, N, WAIT, " and beside" if BESIDE else "", LATE, SHOWN_AT)
 	}
 	if j.broken {
 		fmt.printfln("BROKEN: %s", said)

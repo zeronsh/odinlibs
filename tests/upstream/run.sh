@@ -8,7 +8,7 @@
 # else is the repro's own failure. Its head says the platforms it means something on ("Platform:"), and whether ours is
 # to be held to it ("Ours: FIXED"). A repro whose bug shows only where the system does as the bug needs, which it
 # measures beside, prints "UNSHOWN: ..." first where the system did not: a FIXED from stock then shows nothing, and is
-# neither the control's failure nor fixed upstream. Ours is held to FIXED all the same.
+# neither the control's failure (pinned) nor fixed upstream (latest), only a warning. Ours is held to FIXED all the same.
 #
 # pinned: with the release CI builds with ($ODIN, or the odin on PATH), against stock core:nbio and Odin. The control:
 # it must say BROKEN, or it shows nothing any more, and it fails.
