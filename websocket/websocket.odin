@@ -291,7 +291,9 @@ next :: proc(conn: ^Conn) -> (message: Message, ok: bool, err: Error) {
 
 		switch opcode {
 		case .Ping:
-			write(conn, .Pong, payload) or_return
+			// A pong that cannot be written says the connection is going: what is buffered behind the ping (a close
+			// frame, say) is read all the same, and the end is said once it has been, as for a close frame's answer.
+			_ = write(conn, .Pong, payload)
 		case .Pong:
 		case .Close:
 			if !conn.close_sent {
