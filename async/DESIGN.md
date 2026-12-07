@@ -157,12 +157,18 @@ N KiB" with nothing but `write`, and aborts. Any other fault goes to the handler
 system's default, as if ours were not there. On Windows a vectored handler does the same for
 `EXCEPTION_STACK_OVERFLOW` raised on a loop's thread while a task runs. Tested by building and running a program
 that overflows (`tests/overflow`), and one that faults otherwise. The Windows handler runs on what the overflow leaves of the
-task's own stack, after the context the system saved there: measured on hosted runners (windows-2025, 2026-12), some
-13.4 KiB on EPYC 7763 and 11.8 KiB on Zen 4 (AVX-512's state), and it dies without a word only with some 6 KiB (Zen 4)
-to 8 KiB (EPYC 7763) more of it taken. Once, in some 35 runs, overflow_is_named saw nothing said with no more taken than that; the
-cause is unknown (the margin measured does not explain it), and the test now says the process's exit state when it
-fails. A larger `SetThreadStackGuarantee` would widen the margin, at 4 KiB committed per fiber for each 4 KiB past
-8 KiB (the default): not done while nothing shows it is the margin that failed.
+task's own stack, its guarantee (8 KiB unless more is asked for), below the context the system saved there with every
+extended state the processor has enabled: 1.6 KiB on EPYC 7763 (AVX), 3.2 KiB on Zen 4 and 5 and Ice Lake (AVX-512),
+and 11.3 KiB where a Xeon's AMX is enabled (the tiles are 8 KiB: the 8573C and 6973P-C some hosted windows-2025
+runners have). There the system's dispatcher faulted on the stack's last page before any handler ran (cdb:
+`RtlDispatchException+0x39` writing below `StackLimit`, 11,648 bytes under the faulting frame), and the process died
+of an access violation with nothing said, on every such runner: overflow_is_named's failures, about 1 run in 20. So
+each task's fiber asks for a guarantee of the context this machine saves (`InitializeContext2` over the enabled
+features) and 4 KiB past it for the dispatcher (some 0.9 KiB) and the handler (some 1 KiB), where that is more than
+the default: with AMX, 16 KiB, which commits 8 KiB more a task (31.3 KiB against 23.2, measured); elsewhere nothing is
+asked for and nothing changes. The handler ends the process with `NtTerminateProcess`, as `TerminateProcess` on the
+current process takes some 3 KiB more of the stack first. `overflow_guarantee_holds_the_handler` measures how deep the
+dispatch goes on a task's fiber, wherever it runs, and holds the fiber's guarantee to it and the handler.
 
 ## Scheduling
 
