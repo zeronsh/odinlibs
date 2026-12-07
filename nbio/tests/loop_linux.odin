@@ -2,6 +2,7 @@
 package nbio_tests
 
 import "core:container/queue"
+import "core:sync"
 import nbio ".."
 
 // Whether the loop holds back what does not fit in what it gives the system at once (io_uring's ring here), which
@@ -24,4 +25,11 @@ loop_held_back :: proc() -> bool {
 @(private)
 loop_holding :: proc() -> int {
 	return queue.len(nbio.current_thread_event_loop().unqueued)
+}
+
+// How many entries of its ring the loop has room for now, the one kept for a link timeout among them.
+@(private)
+loop_room :: proc() -> int {
+	sq := &nbio.current_thread_event_loop().ring.sq
+	return len(sq.sqes) - int(sq.sqe_tail - sync.atomic_load_explicit(sq.head, .Acquire))
 }

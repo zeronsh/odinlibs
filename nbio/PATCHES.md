@@ -65,7 +65,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `__tick` (impl_posix.odin:181–182) pops a change from the overflow before finding there is no room for it, and drops it.
 - **Status:** no issue.
 - **Ours:** changes are moved over only while there is room.
-- **Test:** `loop_gives_every_change_it_held_back` (773 of 775 timeouts come with the release).
+- **Test:** `loop_gives_every_change_it_held_back`: reads, each with a timeout, and so a change for its timer, three calls' worth and more (`time_out_reads`); with the release's move, 6129 of 6151 timed out (home-laptop, 2026-12-07). It once made timeouts, of which 773 of 775 came with the release; they take no change since *A timer in the system for every timeout*, below, and it passed with the release's move.
 
 ### An operation freed while kqueue still has its timer
 - **Platform:** macOS, the BSDs.
@@ -73,7 +73,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `cleanup` (:632–637) puts an operation with a timeout back in the pool at once, while the timer's deletion may still be held back in the overflow.
 - **Status:** no issue.
 - **Ours:** such an operation is retired (`_Event_Loop.retired`) until the changes queued by the time it was done with, its timer's deletion among them, have been given to kqueue. What kqueue says of it meanwhile is ignored. What has been queued is derived as what has been given plus what pending and the overflow still hold. An earlier counter of ours missed two ways of queueing a change, and drifted (review P25-1).
-- **Tests:** `loop_keeps_an_operation_kqueue_may_still_name`, and `loop_counts_every_change_it_gives_kqueue` for the drift. **Repro:** `nbio_kqueue_timer_after_free`.
+- **Tests:** `loop_keeps_an_operation_kqueue_may_still_name`, and `loop_counts_every_change_it_gives_kqueue` for the drift. Each holds back other reads' timers (`time_out_reads`), made before the read with a timeout is done: its timer's deletion is queued as it is done, before its callback, and so is held only behind changes made before then. With the release's `cleanup`, both fail `assert(op.type != .None)`; with a count of the changes queued kept by `append_pending` alone, as the one P25-1 found drifting, so does the second (home-laptop, 2026-12-07). Each once made timeouts in the read's callback, which take no change since *A timer in the system for every timeout*, below, and came after the deletion besides: both passed with the release's `cleanup` and with the drifting count. **Repro:** `nbio_kqueue_timer_after_free`.
 
 ### A removed operation going on
 - **Platform:** macOS, the BSDs.
@@ -89,7 +89,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `__tick` has room for 128 results (`results_buf`, impl_posix.odin:177–189). kqueue reports each change that failed among the results, and fails the call when there is no room for it, whether or not it applied the rest.
 - **Status:** no issue.
 - **Ours:** `_Event_Loop.results` has room for one entry per change given (QUEUE_SIZE at most), and as many events again.
-- **Tests:** `loop_ends_more_removed_at_once_than_one_call_takes` (`tests/nbio_test.odin`, #73), and `loop_fires_thousands_of_timeouts_on_time` (`tests/timers_test.odin`), which failed on macOS before this: timeouts fired 360 to 405 ms late at the median, 3 of 3 runs on home-laptop. **Repro:** `nbio_kqueue_more_removed_than_room`.
+- **Tests:** `loop_ends_more_removed_at_once_than_one_call_takes` (`tests/nbio_test.odin`, #73): reads with timeouts removed at once (`time_out_reads`), whose timers each removal sets to fire, and then deletes; with room for 128 results, every tick after the removals fails (home-laptop, 2026-12-07). It once removed timeouts, which have no timer in kqueue since *A timer in the system for every timeout*, below, and it passed with room for 128. `loop_fires_thousands_of_timeouts_on_time` (`tests/timers_test.odin`) failed on macOS before this, timeouts 360 to 405 ms late at the median, 3 of 3 runs on home-laptop; for the same reason it bears on this no longer. **Repro:** `nbio_kqueue_more_removed_than_room`.
 
 ### An operation back in the pool before kqueue is told to stop watching for it
 - **Platform:** macOS, the BSDs.
@@ -97,7 +97,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `timeout_and_delete` and `cleanup` (impl_posix.odin).
 - **Status:** no issue.
 - **Ours (#73):** it goes back to the pool only once kqueue has been given the deletion (`.Deleted`, as `_Event_Loop.retired` does for a timer's).
-- **Test:** `loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits` (`tests/nbio_reuse_posix_test.odin`). **Repro:** none of its own. The receive's event has to come in the few ticks between the removal and its deletion reaching kqueue, and then name an operation reused in between, which shows only as memory misread. `nbio_kqueue_timer_after_free` shows the same mechanism for a timer.
+- **Test:** `loop_hears_nothing_of_an_operation_done_with_while_its_deletion_waits` (`tests/nbio_reuse_posix_test.odin`): the receive's socket is made readable first, and then the deletion of its watch held behind other reads' timers (`time_out_reads`), more than two calls' worth; with the release's `cleanup` it fails `assert(op.type != .None)` (home-laptop, 2026-12-07). It once held the deletion behind timeouts, which take no change since *A timer in the system for every timeout*, below, and made the socket readable after the ticks that, as ours gives what it holds before it waits, had given the deletion: it passed with the release's `cleanup`. **Repro:** none of its own. The receive's event has to come in the few ticks between the removal and its deletion reaching kqueue, and then name an operation reused in between, which shows only as memory misread. `nbio_kqueue_timer_after_free` shows the same mechanism for a timer.
 
 ### Changes beyond one call's room, given only after the next wait
 - **Platform:** macOS, the BSDs.
@@ -183,7 +183,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `_flush_unqueued` and `__tick` (impl_linux.odin:256, :307), and the posix overflow.
 - **Status:** no issue.
 - **Ours (#73):** it ends as cancelled, through `handle_completed`, which lets go of what it holds. One done outside the kernel lets go of a receive's or send's buffers too, and, if removed, of what `let_go` lets go of.
-- **Test:** `loop_closes_the_socket_of_a_dial_removed_while_it_waits`. **Repro:** `nbio_removed_dial_socket_left_open`.
+- **Test:** `loop_closes_the_socket_of_a_dial_removed_while_it_waits`, whose dial is held behind reads that fill the loop's room (`fill_the_loop`), and fails with the operation put back in the pool as it was; it once filled the room with timeouts, which take none of it since *A timer in the system for every timeout*, and passed so. **Repro:** `nbio_removed_dial_socket_left_open`.
 
 ### A file's sending: by the numbers its owner gave, and its two entries taken apart
 - **Platform:** Linux.
@@ -202,7 +202,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
   - Its splice from the file is kept idle between parts (`_Splice.idle`), and let go of directly as it ends.
   - All it holds is let go of by one procedure, however it ends (`sendfile_let_go`).
   - Its two entries are taken together or not at all: only with room in the ring for both, and the link timeout's reserved after. Otherwise the sending waits for room alone, its splice idle still.
-- **Tests:** `tests/nbio_reuse_posix_test.odin`: `loop_sends_a_file_whole`, `loop_ends_a_sending_removed_as_it_begins`, `loop_ends_a_long_sending_removed_as_it_is_asked_for`, `loop_tells_nothing_of_a_sending_removed`, `loop_sends_a_file_begun_with_room_for_half_of_it`, `loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others` and `loop_ends_a_sending_removed_while_it_waits_for_room`. **Repros:** `nbio_sendfile_room_for_half` and `nbio_sendfile_behind_a_ring`. Against stock, both crash: `panic: corrupted operation`, impl_linux.odin:541.
+- **Tests:** `tests/nbio_reuse_posix_test.odin`: `loop_sends_a_file_whole`, `loop_ends_a_sending_removed_as_it_begins`, `loop_ends_a_long_sending_removed_as_it_is_asked_for`, `loop_tells_nothing_of_a_sending_removed`, `loop_sends_a_file_begun_with_room_for_half_of_it`, `loop_sends_a_file_that_waited_for_room_behind_a_ring_of_others` and `loop_ends_a_sending_removed_while_it_waits_for_room`. The last three take the ring's room with reads (`take_room`, `fill_the_loop`): with room asked for the splice to the socket alone, the first two fail `assert(b_added)`, and with a removed operation put back in the pool as it was, the third leaves its pipe open. They once took it with timeouts, which take none of it since *A timer in the system for every timeout*, and passed so. **Repros:** `nbio_sendfile_room_for_half` and `nbio_sendfile_behind_a_ring`. Against stock, both crash: `panic: corrupted operation`, impl_linux.odin:541.
 
 ## nbio/, Windows: impl_windows.odin
 
@@ -473,7 +473,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** `sendfile_callback`, `open_exec` (`impl_linux.odin`), `_associate_handle`, `timeout_and_delete` (`impl_posix.odin`).
 - **Status:** no issue, but for kqueue's `target.send.err`, which upstream fixed itself in release dev-2026-12 (impl_posix.odin:1276 there), as we had.
 - **Ours:** set `poll_op.poll.expires` before `exec(poll_op)`; reuse `op.open._impl.cpath` across retries and nil it on completion; set `target.sendfile.err` and `flags += {.NONBLOCK}`.
-- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room`, `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`tests/open_linux_test.odin`), whose open is held behind a ring full of reads (`fill_the_loop`), and which fails with `open_exec` cloning the path on every try.
+- **Tests:** `loop_times_out_a_stalled_sending`, `loop_times_out_a_sending_whose_poll_waited_for_room` (its poll held behind a ring's worth of reads, `take_room`: with the poll's timeout linked after `exec`, as upstream, it never times out; it once filled the ring with timeouts, which take none of it, and passed so), `loop_sets_nonblocking_on_an_associated_handle` (`tests/nbio_reuse_posix_test.odin`), `open_retried_behind_full_ring_leaks_no_path` (`tests/open_linux_test.odin`), whose open is held behind a ring full of reads (`fill_the_loop`), and which fails with `open_exec` cloning the path on every try.
 
 ### A timer in the system for every timeout (odinlibs)
 - **Platform:** macOS and the BSDs (kqueue), Linux (io_uring); shown on macOS. Windows kept its timeouts in a tree of its own already.
@@ -481,7 +481,7 @@ Nothing of ours became upstream's but the `sendfile.err` above. `impl_windows.od
 - **Upstream:** each `timeout_exec` (impl_posix.odin:1101, impl_linux.odin).
 - **Status:** no issue.
 - **Ours (marked `ODINLIBS:`):** a loop keeps its timeouts in a heap, soonest first (`Event_Loop.timers`, `timers_*` in impl.odin; `Timeout._due` and `._slot`). Each tick calls back those due first (a tick that called any back does not wait), waits no longer than until the soonest, through the one timer a tick's wait already has (on macOS `IDENT_TICK`, `NOTE_CRITICAL`), and calls back those due after its wait. `remove` and `cancel` take a timeout out of the heap and complete it as a removed operation next tick. Timeouts linked to other operations are unchanged. 100,000 tasks of odinlibs/async each sleeping 1 ms at once took 3.1 µs a sleep, where they took 6.2 µs.
-- **Tests:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` under the whole suite on macOS (8 runs in 8, where it failed every run); `loop_fires_timeouts_in_order_and_none_removed` (`tests/timers_test.odin`), of the heap's order and removal. Since timeouts take no room, a test that fills the room a loop gives the system at once (io_uring's ring, a kevent call's changes) fills it with reads (`fill_the_loop`, `tests/nbio_test.odin`): `loop_holds_no_timeout_for_want_of_room_in_the_ring`, `loop_deletes_tick_timer_when_pending_is_full` and `open_retried_behind_full_ring_leaks_no_path` filled it with timeouts, and held nothing back.
+- **Tests:** `loop_holds_no_timeout_for_want_of_room_in_the_ring` under the whole suite on macOS (8 runs in 8, where it failed every run); `loop_fires_timeouts_in_order_and_none_removed` (`tests/timers_test.odin`), of the heap's order and removal. Since timeouts take no room, a test that fills the room a loop gives the system at once (io_uring's ring, a kevent call's changes) fills it with reads (`fill_the_loop` and `take_room`, or, for changes that are timers, reads with timeouts, `time_out_reads`, `tests/nbio_test.odin`). Thirteen tests had filled it with timeouts, and held nothing back, each passing with what it tests taken out: `loop_holds_no_timeout_for_want_of_room_in_the_ring`, `loop_deletes_tick_timer_when_pending_is_full` and `open_retried_behind_full_ring_leaks_no_path`, and the tests named under *A change held back for want of room, dropped*, *An operation freed while kqueue still has its timer*, *Room for 128 results in all*, *An operation back in the pool before kqueue is told*, *What an operation removed while it waits for room holds*, *A file's sending* and *`sendfile` poll timeout dropped*. `loop_fires_thousands_of_timeouts_on_time` now holds the loop to saying the ring is full never.
 
 ### The time read by a system call, on Linux (odinlibs)
 - **Platform:** Linux.

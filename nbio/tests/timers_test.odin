@@ -43,9 +43,10 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	// More than fit at once in io_uring's ring on Linux, as this suite makes it small (ODIN_NBIO_QUEUE_SIZE=256): what
-	// does not fit is held, said once, and given to the kernel before the loop waits. Upstream gave it the ring's worth
-	// a tick, each once something completed, from then, and said so of each, each time: these fired 0.7 s late.
+	// More than once fit at once in io_uring's ring on Linux (2048 entries), or in one call's changes on kqueue (256).
+	// Timeouts take none of that room now, kept in a heap of the loop's own: none is held back, and the loop never says
+	// the ring is full. What is held back for want of room, and given before the loop waits, is
+	// loop_holds_no_timeout_for_want_of_room_in_the_ring's, with reads that do take room.
 	N :: 2000
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
@@ -95,7 +96,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	saw := control_stop(control)
 	testing.expectf(t, median(late) < saw.median + saw.queued + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v, and %v as it made them", median(late), saw.median, saw.worst, saw.queued, made)
 	said := testlog.kept(&heard)
-	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
+	testing.expectf(t, strings.count(said, "the ring is full") == 0, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
 // A loop whose timeout was removed, with nothing else due, waits for what it waits for and for nothing else: what timed
