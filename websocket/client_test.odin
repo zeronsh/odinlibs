@@ -4,6 +4,7 @@ import "core:bytes"
 import "core:crypto/legacy/sha1"
 import "core:encoding/base64"
 import "core:net"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -185,4 +186,82 @@ dial_off_a_task_blocks_the_thread :: proc(t: ^testing.T) {
 	testing.expect_value(t, failure, Error.None)
 	testing.expect_value(t, echoed, "plain")
 	delete(echoed)
+}
+
+// A server that says its last and closes the connection at once: the client reads what it said, its close frame among
+// it, before the end, though all of it and the end arrive together.
+@(test)
+read_what_came_before_the_end :: proc(t: ^testing.T) {
+	@(static) said, closing: Message
+	@(static) code: u16
+	@(static) dial_err, said_err, closing_err, after: Error
+	err := async.run(proc() {
+		listener, lerr := async.listen_tcp({net.IP4_Loopback, 0})
+		assert(lerr == nil)
+		endpoint, _ := net.bound_endpoint(listener)
+		server := async.go(proc(listener: net.TCP_Socket) {
+			defer async.close(listener)
+			client, _, aerr := async.accept_tcp(listener)
+			if aerr != nil {
+				return
+			}
+			defer async.close(client) // at once, as soon as all is sent
+			buf: [8192]byte
+			have := 0
+			head_end := -1
+			for head_end < 0 {
+				n, rerr := async.recv_tcp(client, buf[have:])
+				if rerr != nil || n == 0 {
+					return
+				}
+				have += n
+				head_end = bytes.index(buf[:have], {'\r', '\n', '\r', '\n'})
+			}
+			key: string
+			head := string(buf[:head_end])
+			for line in strings.split_lines_iterator(&head) {
+				name, _, value := strings.partition(line, ":")
+				if strings.equal_fold(strings.trim_space(name), "sec-websocket-key") {
+					key = strings.trim_space(value)
+				}
+			}
+			ctx: sha1.Context
+			sha1.init(&ctx)
+			sha1.update(&ctx, transmute([]byte)key)
+			sha1.update(&ctx, transmute([]byte)string(ACCEPT_GUID))
+			digest: [sha1.DIGEST_SIZE]byte
+			sha1.final(&ctx, digest[:])
+			reply := strings.concatenate({"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ", base64.encode(digest[:], allocator = context.temp_allocator), "\r\n\r\n"}, context.temp_allocator)
+			async.send_tcp(client, transmute([]byte)reply)
+			// "bye" in text, then a close frame of 1000 "done", in one send, and the connection closed.
+			last := []byte{0x81, 3, 'b', 'y', 'e', 0x88, 6, 0x03, 0xE8, 'd', 'o', 'n', 'e'}
+			async.send_tcp(client, last)
+		}, listener)
+		defer async.await(server)
+		conn: ^Conn
+		conn, dial_err = dial(url_of(endpoint))
+		if dial_err != nil {
+			return
+		}
+		defer close(conn)
+		async.sleep(200 * time.Millisecond) // until the frames and the end have all arrived
+		message: Message
+		message, said_err = read(conn, 5_000)
+		said = {message.opcode, slice.clone(message.data)}
+		message, closing_err = read(conn, 5_000)
+		closing = {message.opcode, slice.clone(message.data)}
+		code, _ = close_code(closing)
+		_, after = read(conn, 5_000)
+	})
+	testing.expect_value(t, err, async.Error.None)
+	testing.expect_value(t, dial_err, Error.None)
+	testing.expect_value(t, said_err, Error.None)
+	testing.expect_value(t, said.opcode, Opcode.Text)
+	testing.expect_value(t, string(said.data), "bye")
+	testing.expect_value(t, closing_err, Error.None)
+	testing.expect_value(t, closing.opcode, Opcode.Close)
+	testing.expect_value(t, code, 1000)
+	testing.expect_value(t, after, Error.Closed)
+	delete(said.data)
+	delete(closing.data)
 }
