@@ -356,3 +356,38 @@ read_past_a_ping_that_cannot_be_answered :: proc(t: ^testing.T) {
 	expect_bye_done(t, words)
 	last_words_destroy(&words)
 }
+
+// A dial that fails gives no connection: the one it made is freed, and nil is returned in its place, not the freed one.
+@(test)
+a_failed_dial_gives_nil :: proc(t: ^testing.T) {
+	@(static) conn: ^Conn
+	@(static) failure: Error
+	err := async.run(proc() {
+		listener, lerr := async.listen_tcp({net.IP4_Loopback, 0})
+		assert(lerr == nil)
+		endpoint, _ := net.bound_endpoint(listener)
+		server := async.go(proc(listener: net.TCP_Socket) {
+			defer async.close(listener)
+			client, _, aerr := async.accept_tcp(listener)
+			if aerr != nil {
+				return
+			}
+			defer async.close(client)
+			buf: [8192]byte
+			have := 0
+			for bytes.index(buf[:have], {'\r', '\n', '\r', '\n'}) < 0 {
+				n, rerr := async.recv_tcp(client, buf[have:])
+				if rerr != nil || n == 0 {
+					return
+				}
+				have += n
+			}
+			async.send_tcp(client, transmute([]byte)string("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))
+		}, listener)
+		defer async.await(server)
+		conn, failure = dial(url_of(endpoint))
+	})
+	testing.expect_value(t, err, async.Error.None)
+	testing.expect_value(t, failure, Error.Handshake_Failed)
+	testing.expectf(t, conn == nil, "a failed dial gave a connection (%p), freed as it was given", conn)
+}

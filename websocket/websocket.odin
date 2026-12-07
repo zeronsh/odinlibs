@@ -75,16 +75,22 @@ dial :: proc(url: string, options: Dial_Options = {}, allocator := context.alloc
 	conn = new(Conn)
 	conn.buffer = make([dynamic]byte, 0, 64 * 1024)
 	conn.message = make([dynamic]byte)
-	defer if err != nil {
+	// A deferred `conn = nil` would not reach the caller (an explicit return's values are taken before defers run), so
+	// a failed handshake is undone here, with nil returned in its place.
+	if err = handshake(conn, target, options, timeout_ms); err != nil {
 		destroy(conn)
-		conn = nil
+		return nil, err
 	}
+	return conn, nil
+}
 
+@(private)
+handshake :: proc(conn: ^Conn, target: Url, options: Dial_Options, timeout_ms: int) -> Error {
 	connect_url := strings.concatenate({target.scheme, "://", target.authority, "/"}, context.temp_allocator)
 	conn.handle = connect(connect_url, timeout_ms) or_return
 	socket: curl.socket_t
 	if curl.easy_getinfo(conn.handle, .ACTIVESOCKET, &socket) != .E_OK || socket == curl.SOCKET_BAD {
-		return conn, .Connect_Failed
+		return .Connect_Failed
 	}
 	conn.socket = net.TCP_Socket(socket)
 
@@ -120,17 +126,17 @@ dial :: proc(url: string, options: Dial_Options = {}, allocator := context.alloc
 	head_end := -1
 	for head_end < 0 {
 		if len(conn.buffer) > MAX_HANDSHAKE_BYTES {
-			return conn, .Handshake_Failed
+			return .Handshake_Failed
 		}
 		wait(conn, .Readable, timeout_ms) or_return
 		fill(conn) or_return
 		head_end = bytes.index(conn.buffer[:], {'\r', '\n', '\r', '\n'})
 	}
 	if !accepts(string(conn.buffer[:head_end]), key) {
-		return conn, .Handshake_Failed
+		return .Handshake_Failed
 	}
 	conn.consumed = head_end + 4
-	return conn, nil
+	return nil
 }
 
 destroy :: proc(conn: ^Conn) {
