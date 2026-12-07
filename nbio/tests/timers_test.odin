@@ -43,9 +43,10 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	// More than fit at once in io_uring's ring on Linux, as this suite makes it small (ODIN_NBIO_QUEUE_SIZE=256): what
-	// does not fit is held, said once, and given to the kernel before the loop waits. Upstream gave it the ring's worth
-	// a tick, each once something completed, from then, and said so of each, each time: these fired 0.7 s late.
+	// More than once fit at once in io_uring's ring on Linux (2048 entries), or in one call's changes on kqueue (256).
+	// Timeouts take none of that room now, kept in a heap of the loop's own: none is held back, and the loop never says
+	// the ring is full. What is held back for want of room, and given before the loop waits, is
+	// loop_holds_no_timeout_for_want_of_room_in_the_ring's, with reads that do take room.
 	N :: 2000
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
@@ -95,7 +96,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	saw := control_stop(control)
 	testing.expectf(t, median(late) < saw.median + saw.queued + made + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v, and %v as it made them", median(late), saw.median, saw.worst, saw.queued, made)
 	said := testlog.kept(&heard)
-	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
+	testing.expectf(t, strings.count(said, "the ring is full") == 0, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
 // A loop whose timeout was removed, with nothing else due, waits for what it waits for and for nothing else: what timed
@@ -521,9 +522,12 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 	testing.expectf(t, o.fired != 0 && took >= 200 * time.Millisecond && took < 200 * time.Millisecond + saw.worst + o.queued + LATE_BY_MEDIAN, "a timeout of 200 ms asked for from another thread fired %v after it was asked for, where a thread sleeping meanwhile woke at most %v late, and the loop was put off for others %v", took, saw.worst, o.queued)
 }
 
-// Timeouts made once io_uring's ring on Linux is full, of others far off, fire on time: what does not fit in the ring is
-// given to the kernel before the loop waits, as often as that takes. Upstream gave it only once something completed,
-// here the far ones, 10 s on, and so the near ones fired 10 s late. (Elsewhere there is no ring to fill.)
+// Reads' timeouts, of reads made once the loop has no room left to give the system at once (io_uring's ring on Linux,
+// the changes of kqueue's next call), fire on time: what does not fit is given to the system before the loop waits, as
+// often as that takes. Upstream gave it only once something completed, here reads that never do, and so the near ones
+// fired a wait late, or never. The room is filled with reads (fill_the_loop): it was filled with timeouts once, which
+// take none since the loop keeps them in a heap of its own, and the near ones, timeouts too, were held back by nothing.
+// (On Windows there is no such room, and the near reads are given the system as they are made.)
 @(test)
 loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -532,37 +536,55 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
-	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
-	far := make([]^nbio.Operation, RING, context.temp_allocator)
-	for &op in far {
-		op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
 	}
+	defer net.close(socket)
+	full: Filling
+	if !fill_the_loop(t, &full) {
+		return
+	}
+	defer unfill_the_loop(t, &full)
 	Near :: struct {
-		due, fired: time.Time,
+		read:       ^nbio.Operation,
+		due, ended: time.Time,
+		timed_out:  bool,
 	}
 	near: [100]Near
+	buf: [1]byte
 	left := len(near)
+	was := loop_holding()
 	for &n in near {
 		n.due = time.time_add(time.now(), 10 * time.Millisecond)
-		nbio.timeout_poly2(10 * time.Millisecond, &n, &left, proc(_: ^nbio.Operation, n: ^Near, left: ^int) {
-			n.fired = time.now()
+		n.read = nbio.recv_poly2(socket, {buf[:]}, &n, &left, proc(op: ^nbio.Operation, n: ^Near, left: ^int) {
+			n.ended = time.now()
+			n.timed_out = op.recv.err == nbio.UDP_Recv_Error.Timeout
+			n.read = nil
 			left^ -= 1
-		})
+		}, timeout = 10 * time.Millisecond)
 	}
+	held := loop_holding() - was
 	control := control_start()
 	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
 		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
 	}
 	said := testlog.kept(&heard)
-	for op in far {
-		nbio.remove(op)
-	}
-	late := make([]time.Duration, len(near), context.temp_allocator)
-	for n, i in near {
-		late[i] = time.diff(n.due, n.fired)
+	late := make([dynamic]time.Duration, 0, len(near), context.temp_allocator)
+	timed_out := 0
+	for n in near {
+		if n.read != nil {
+			nbio.remove(n.read)
+			continue
+		}
+		append(&late, time.diff(n.due, n.ended))
+		timed_out += int(n.timed_out)
 	}
 	saw := control_stop(control)
-	testing.expectf(t, left == 0 && median(late) < saw.median + saw.queued + LATE_BY_MEDIAN, "%d timeouts of 10 ms, made beside %d of 10 s, %d never fired, the rest %v late at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", len(near), RING, left, median(late), saw.median, saw.worst, saw.queued)
+	at_median := median(late[:]) if len(late) > 0 else time.Duration(max(i64))
+	testing.expectf(t, !LOOP_HOLDS_BACK || held >= len(near), "of %d reads made with the loop's room full, %d were held back", len(near), held)
+	testing.expectf(t, left == 0 && timed_out == len(near), "of %d reads of 10 ms, made with the loop's room full, %d never ended, %d timed out", len(near), left, timed_out)
+	testing.expectf(t, at_median < saw.median + saw.queued + LATE_BY_MEDIAN, "%d reads of 10 ms, made behind %d that filled the loop's room, timed out %v late at the median, where a thread sleeping meanwhile woke %v late (%v at worst), and the loop was put off for others %v", len(near), full.made, at_median, saw.median, saw.worst, saw.queued)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
@@ -700,7 +722,10 @@ loop_times_a_detached_timeout_again_from_when_it_is_asked_for :: proc(t: ^testin
 }
 
 // On macOS, a tick that does not arm IDENT_TICK while l.pending is already full must delete the
-// previous tick's IDENT_TICK synchronously rather than spilling it into l.overflow.
+// previous tick's IDENT_TICK synchronously rather than spilling it into l.overflow. l.pending is filled with reads
+// (fill_the_loop), each of which takes a change of it: the timeouts it was filled with once take none since the loop
+// keeps them in a heap of its own, and l.pending was never full. And the wait after is for as long as it takes: one of
+// 100 ms, as it was, set IDENT_TICK afresh, and so passed with the old timer never deleted at all.
 @(test)
 loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -731,26 +756,36 @@ loop_deletes_tick_timer_when_pending_is_full :: proc(t: ^testing.T) {
 	}
 
 	// Fill l.pending completely, then tick(0) so IDENT_TICK must be deleted with pending full.
-	RING :: #config(ODIN_NBIO_QUEUE_SIZE, 2048)
-	far := make([]^nbio.Operation, RING, context.temp_allocator)
-	for &op in far {
-		op = nbio.timeout_poly(10 * time.Second, &op, forget) // a thread put off for 10 s outlives it
+	full: Filling
+	if !fill_the_loop(t, &full) {
+		return
 	}
+	defer unfill_the_loop(t, &full)
+	testing.expect(t, !LOOP_HOLDS_BACK || loop_held_back(), "the loop's room was not filled")
 	testing.expect(t, nbio.tick(0) == nil)
 	time.sleep(10 * time.Millisecond)
 
-	// Next 100 ms wait must not be woken early by the old 5 ms tick timer.
-	read := nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	// The next wait, for as long as it takes, ends with a datagram 100 ms on, not at once for the old 5 ms tick timer. A
+	// wait for a time would not show it: it sets IDENT_TICK afresh, which drops the old one's firing.
+	nbio.recv_poly(socket, {buf[:]}, &heard, count)
+	Later :: struct {
+		sender: net.UDP_Socket,
+		at:     net.Endpoint,
+	}
+	later := Later{sender, at}
+	poke := thread.create_and_start_with_poly_data(&later, proc(l: ^Later) {
+		time.sleep(100 * time.Millisecond)
+		net.send_udp(l.sender, {2}, l.at)
+	})
 	start := time.tick_now()
-	testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	testing.expect(t, nbio.tick() == nil)
 	took := time.tick_since(start)
-	if heard < 2 { // not if a stray datagram ended it: one called back cannot be removed
-		nbio.remove(read)
+	for heard < 2 && time.tick_since(start) < 5 * time.Second {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
 	}
-	for op in far {
-		nbio.remove(op)
-	}
-	testing.expectf(t, took >= 95 * time.Millisecond, "100 ms wait after full-pending tick ended after %v", took)
+	thread.join(poke)
+	thread.destroy(poke)
+	testing.expectf(t, took >= 95 * time.Millisecond, "a wait for as long as it takes, after a tick with the loop's room full, ended after %v, where a datagram came 100 ms on", took)
 }
 
 

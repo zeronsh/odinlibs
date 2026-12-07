@@ -102,8 +102,9 @@ loop_churn_loses_no_operation :: proc(t: ^testing.T) {
 
 // More changes at once than kqueue is given in one call (QUEUE_SIZE, which the tests build at 256): those beyond wait,
 // and are given after. core:nbio (dev-2026-11) moved them over one call at a time, and when more waited than one call
-// takes, dropped the first that did not fit: kqueue never heard of it, and what it was for never came. Meaningful
-// where the loop is kqueue's; elsewhere it is only many timeouts, which must all come all the same.
+// takes, dropped the first that did not fit: kqueue never heard of it, and what it was for never came. The changes are
+// reads' timers (time_out_reads): timeouts take none. Meaningful where the loop is kqueue's; elsewhere it is only many
+// reads timing out, which must all time out all the same.
 @(test)
 loop_gives_every_change_it_held_back :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -113,21 +114,23 @@ loop_gives_every_change_it_held_back :: proc(t: ^testing.T) {
 	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each it holds back, thousands; what fails is still said
 	// Past what two calls give, whatever the loop's size: the define the tests build with, or the largest default.
 	N :: 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7
-	came := 0
-	for _ in 0 ..< N {
-		nbio.timeout_poly(time.Millisecond, &came, proc(_: ^nbio.Operation, came: ^int) {
-			came^ += 1
-		})
+	r: Timing_Out
+	defer end_reads(t, &r)
+	if !time_out_reads(t, &r, N, time.Millisecond) {
+		return
+	}
+	when LOOP_HOLDS_BACK {
+		testing.expect(t, loop_held_back(), "nothing was held back")
 	}
 	start := time.tick_now()
-	for came < N && time.tick_since(start) < 5 * time.Second {
+	for r.ended < N && time.tick_since(start) < 5 * time.Second {
 		wait := 10 * time.Millisecond
 		if loop_held_back() {
 			wait = 0
 		}
 		testing.expect(t, nbio.tick(wait) == nil)
 	}
-	testing.expectf(t, came == N, "%d of %d timeouts came", came, N)
+	testing.expectf(t, r.timed_out == N, "%d of %d reads timed out (%d ended)", r.timed_out, N, r.ended)
 }
 
 // What a socket has said, read at once, is what it said; and a connection reset under a read or a write ends each with
@@ -292,36 +295,36 @@ loop_keeps_an_operation_kqueue_may_still_name :: proc(t: ^testing.T) {
 	defer net.close(socket)
 	testing.expect(t, nbio.associate_socket(socket) == nil)
 
-	State :: struct {
-		read, later: int,
-	}
-	s: State
 	N :: 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7
+	read := 0
 	buf: [64]byte
-	// A read that waits, with a timeout of its own, given to the system before anything comes.
-	nbio.recv_poly(socket, {buf[:]}, &s, proc(op: ^nbio.Operation, s: ^State) {
-		s.read = op.recv.received
-		// More changes than fit what the next call gives kqueue, made before this read is let go of...
-		for _ in 0 ..< N {
-			nbio.timeout_poly(50 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
-				s.later += 1
-			})
-		}
-		// ...and the read's timer due before that call. Long enough a timeout that what is sent comes first, however busy
-		// the machine: with 10 ms, on a busy Linux runner, the read timed out first.
+	// A read that waits, with a timeout of its own, given to the system before anything comes. Its timer due before
+	// the call that would delete it: long enough a timeout that what is sent comes first, however busy the machine
+	// (with 10 ms, on a busy Linux runner, the read timed out first), and the callback waits past it.
+	nbio.recv_poly(socket, {buf[:]}, &read, proc(op: ^nbio.Operation, read: ^int) {
+		read^ = op.recv.received
 		time.sleep(350 * time.Millisecond)
 	}, timeout = 300 * time.Millisecond)
 	testing.expect(t, nbio.tick(0) == nil)
 	net.send_tcp(peer, {1, 2, 3})
+	// More changes than two calls give kqueue, made before the read is done: other reads' timers, as timeouts take
+	// none. The read's timer's deletion, queued as it is done (and before its callback), is held behind them.
+	later: Timing_Out
+	defer end_reads(t, &later)
+	time_out_reads(t, &later, N, 50 * time.Millisecond)
+	when LOOP_HOLDS_BACK {
+		testing.expect(t, loop_held_back(), "nothing was held back")
+	}
+	time.sleep(20 * time.Millisecond) // for what was sent to come
 	start := time.tick_now()
-	for s.later < N && time.tick_since(start) < 5 * time.Second {
+	for later.ended < N && time.tick_since(start) < 5 * time.Second {
 		wait := 10 * time.Millisecond
 		if loop_held_back() {
 			wait = 0
 		}
 		testing.expect(t, nbio.tick(wait) == nil)
 	}
-	testing.expectf(t, s.read == 3 && s.later == N, "read %d bytes; %d of %d timeouts came", s.read, s.later, N)
+	testing.expectf(t, read == 3 && later.timed_out == N, "read %d bytes; %d of %d other reads timed out", read, later.timed_out, N)
 }
 
 // As loop_keeps_an_operation_kqueue_may_still_name, after many removals of the first of two reads of one socket, each
@@ -378,31 +381,29 @@ loop_counts_every_change_it_gives_kqueue :: proc(t: ^testing.T) {
 
 	// Then a read with a timeout, done while more changes are held back than one call gives, its timer due before the
 	// call that would delete it.
-	State :: struct {
-		read, later: int,
-	}
-	s: State
+	// Fewer held ahead of the read's deletion than the drift above, which a drifting count let go of early: more than
+	// two calls' worth (so that the deletion is held), fewer than the removals.
 	N :: QUEUE + 7
-	nbio.recv_poly(pairs[1].socket, {buf[:]}, &s, proc(op: ^nbio.Operation, s: ^State) {
-		s.read = op.recv.received
-		for _ in 0 ..< N {
-			nbio.timeout_poly(50 * time.Millisecond, s, proc(_: ^nbio.Operation, s: ^State) {
-				s.later += 1
-			})
-		}
+	read := 0
+	nbio.recv_poly(pairs[1].socket, {buf[:]}, &read, proc(op: ^nbio.Operation, read: ^int) {
+		read^ = op.recv.received
 		time.sleep(350 * time.Millisecond)
 	}, timeout = 300 * time.Millisecond)
 	testing.expect(t, nbio.tick(0) == nil)
 	net.send_tcp(pairs[1].peer, {1, 2, 3})
+	later: Timing_Out
+	defer end_reads(t, &later)
+	time_out_reads(t, &later, N, 50 * time.Millisecond) // other reads' timers, made before the read is done
+	time.sleep(20 * time.Millisecond)
 	start := time.tick_now()
-	for s.later < N && time.tick_since(start) < 5 * time.Second {
+	for later.ended < N && time.tick_since(start) < 5 * time.Second {
 		wait := 10 * time.Millisecond
 		if loop_held_back() {
 			wait = 0
 		}
 		testing.expect(t, nbio.tick(wait) == nil)
 	}
-	testing.expectf(t, s.read == 3 && s.later == N, "read %d bytes; %d of %d timeouts came", s.read, s.later, N)
+	testing.expectf(t, read == 3 && later.timed_out == N, "read %d bytes; %d of %d other reads timed out", read, later.timed_out, N)
 }
 
 // An accept removed after the system has accepted for it all the same: nobody is handed what it accepted, so it is let
@@ -851,10 +852,132 @@ settle :: proc(t: ^testing.T) {
 // asserts, and the operation may be another's by then).
 forget :: proc(_: ^nbio.Operation, op: ^^nbio.Operation) {op^ = nil}
 
-// More operations removed at once than kqueue is given changes in one call: all of them end. Each one's removal deletes
-// its timer, which has fired, and kqueue says each deletion failed by an event: upstream had room for 128 of 256 changes'
-// events, and once more than that failed, kqueue failed every call, and the loop was stuck for good. Meaningful where the
-// loop is kqueue's; elsewhere it is only many timeouts, removed.
+// What fills the room the loop has to give the system at once (see fill_the_loop): reads of a datagram nobody sends.
+Filling :: struct {
+	socket: net.UDP_Socket,
+	reads:  []^nbio.Operation, // each forgotten if it completes after all (see forget)
+	made:   int,
+	buf:    [1]byte,
+}
+
+// The loop's room to give the system at once filled, until what is made next is held back: on Linux io_uring's ring,
+// on kqueue the changes of its next call. Each read made takes room, and keeps it until the loop next gives the system
+// what it has: an entry of the ring each, or a change each for its timer (FILLING_TIMEOUT). Not timeouts: the loop
+// keeps those in a heap of its own, and they take no room at all (nbio/PATCHES.md), so that a test that filled it
+// with them held nothing back. The last read made is held back itself. Where the loop holds nothing back (Windows),
+// nothing is made. Undone by unfill_the_loop.
+fill_the_loop :: proc(t: ^testing.T, f: ^Filling) -> bool {
+	when !LOOP_HOLDS_BACK {
+		return true
+	}
+	for f.made < 1 << 16 {
+		if !take_room(t, f, 1) {
+			return false
+		}
+		if loop_held_back() {
+			return true
+		}
+	}
+	testing.expectf(t, false, "%d reads made, and none held back", f.made)
+	return false
+}
+
+// As many more reads as fill_the_loop makes, `n` of them: on Linux an entry of the ring each, or held back once there
+// is none; on kqueue a change each (and one for the socket, with the first). Where the loop holds nothing back, none.
+take_room :: proc(t: ^testing.T, f: ^Filling, n: int) -> bool {
+	when !LOOP_HOLDS_BACK {
+		return true
+	}
+	if f.reads == nil {
+		socket, err := nbio.create_udp_socket(.IP4)
+		if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+			return false
+		}
+		f.socket = socket
+		f.reads = make([]^nbio.Operation, 1 << 16, context.temp_allocator) // more than any room there is
+	}
+	if !testing.expectf(t, f.made + n <= len(f.reads), "%d reads asked for, past %d", f.made + n, len(f.reads)) {
+		return false
+	}
+	for &op in f.reads[f.made:][:n] {
+		op = nbio.recv_poly(f.socket, {f.buf[:]}, &op, forget, timeout = FILLING_TIMEOUT)
+	}
+	f.made += n
+	return true
+}
+
+// What fill_the_loop made, removed and done with, and its socket closed after.
+unfill_the_loop :: proc(t: ^testing.T, f: ^Filling) {
+	if f.reads == nil {
+		return
+	}
+	for op in f.reads[:f.made] {
+		if op != nil {
+			nbio.remove(op)
+		}
+	}
+	settle(t)
+	net.close(f.socket)
+}
+
+// Reads of a datagram nobody sends, each with a timeout of its own: on kqueue a change each, for its timer (and one for
+// the socket, with the first), and a deletion of that timer when it is done with; on Linux two entries of the ring each.
+// What a test of the loop's room for changes makes where it once made timeouts, which the loop keeps in a heap of its
+// own, and which take none (see fill_the_loop).
+Timing_Out :: struct {
+	socket:           net.UDP_Socket,
+	reads:            [dynamic]^nbio.Operation, // each nil once called back
+	timed_out, ended: int, // called back having timed out, and called back at all
+	buf:              [1]byte,
+}
+
+// `n` more reads, each timing out after `timeout`.
+time_out_reads :: proc(t: ^testing.T, r: ^Timing_Out, n: int, timeout: time.Duration) -> bool {
+	if r.reads == nil {
+		socket, err := nbio.create_udp_socket(.IP4)
+		if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+			return false
+		}
+		r.socket = socket
+		r.reads = make([dynamic]^nbio.Operation, context.temp_allocator)
+	}
+	for _ in 0 ..< n {
+		append(&r.reads, nbio.recv_poly2(r.socket, {r.buf[:]}, r, len(r.reads), proc(op: ^nbio.Operation, r: ^Timing_Out, i: int) {
+			r.reads[i] = nil
+			r.ended += 1
+			if op.recv.err == nbio.UDP_Recv_Error.Timeout {
+				r.timed_out += 1
+			}
+		}, timeout = timeout))
+	}
+	return true
+}
+
+// Those not yet called back removed.
+remove_reads :: proc(r: ^Timing_Out) {
+	for &op in r.reads {
+		if op != nil {
+			nbio.remove(op)
+			op = nil
+		}
+	}
+}
+
+// Those not yet called back removed, everything settled, and the socket closed.
+end_reads :: proc(t: ^testing.T, r: ^Timing_Out) {
+	if r.reads == nil {
+		return
+	}
+	remove_reads(r)
+	settle(t)
+	net.close(r.socket)
+}
+
+// More operations removed at once than kqueue is given changes in one call: all of them end. Each one's removal sets
+// its timer to fire at once, and then deletes it, fired, and kqueue says each deletion failed by an event: upstream had
+// room for 128 of 256 changes' events, and once more than that failed, kqueue failed every call, and the loop was stuck
+// for good. The operations are reads with timeouts (time_out_reads): a timeout has no timer in kqueue of its own. Meaningful
+// where the loop is kqueue's; elsewhere it is only many reads, removed.
 @(test)
 loop_ends_more_removed_at_once_than_one_call_takes :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
@@ -862,19 +985,20 @@ loop_ends_more_removed_at_once_than_one_call_takes :: proc(t: ^testing.T) {
 	defer settle(t)
 	quieted: testlog.Quiet
 	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each change it holds back
-	waiting := make([dynamic]^nbio.Operation, context.temp_allocator)
-	for _ in 0 ..< 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7 {
-		append(&waiting, nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {}))
+	N :: 3 * #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 7
+	r: Timing_Out
+	defer end_reads(t, &r)
+	if !time_out_reads(t, &r, N, time.Hour) {
+		return
 	}
 	testing.expect(t, nbio.tick(0) == nil)
-	for op in waiting {
-		nbio.remove(op)
-	}
+	remove_reads(&r)
 	start := time.tick_now()
 	for nbio.num_waiting() > 0 && time.tick_since(start) < 5 * time.Second {
 		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
 	}
-	testing.expectf(t, nbio.num_waiting() == 0, "%d of %d removed at once never ended", nbio.num_waiting(), len(waiting))
+	testing.expectf(t, nbio.num_waiting() == 0, "%d of %d removed at once never ended", nbio.num_waiting(), N)
+	testing.expectf(t, r.ended == 0, "%d removed reads called back", r.ended)
 }
 
 // Removing a sendfile from its own progress_updates callback stops it cleanly without crashing

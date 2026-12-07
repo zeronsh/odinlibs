@@ -6,7 +6,9 @@
 #
 # Each repro prints "BROKEN: ..." or "FIXED: ...", or, if its head says "Crash: BROKEN", may crash for BROKEN; anything
 # else is the repro's own failure. Its head says the platforms it means something on ("Platform:"), and whether ours is
-# to be held to it ("Ours: FIXED").
+# to be held to it ("Ours: FIXED"). A repro whose bug shows only where the system does as the bug needs, which it
+# measures beside, prints "UNSHOWN: ..." first where the system did not: a FIXED from stock then shows nothing, and is
+# neither the control's failure (pinned) nor fixed upstream (latest), only a warning. Ours is held to FIXED all the same.
 #
 # pinned: with the release CI builds with ($ODIN, or the odin on PATH), against stock core:nbio and Odin. The control:
 # it must say BROKEN, or it shows nothing any more, and it fails.
@@ -80,6 +82,13 @@ elif [ -z "$line" ] || [ "$code" != 0 ]; then
 	verdict=
 fi
 detail=${line#*: }
+unshown=$(grep -E '^UNSHOWN: ' "$dir/out.log" | head -n 1)
+unshown=${unshown#UNSHOWN: }
+if [ -n "$unshown" ] && [ "$verdict" = FIXED ] && [ "$mode" != ours ]; then
+	say "- $name ($what), stock, $mode ($version): not shown here: $unshown. $detail"
+	echo "::warning::$name, $mode ($version): not shown here: $unshown"
+	exit 0
+fi
 
 case "$mode:$verdict" in
 pinned:BROKEN) say "- $name ($what), stock, pinned ($version): still broken, as expected. $detail" ;;

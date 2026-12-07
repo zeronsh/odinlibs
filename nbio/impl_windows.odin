@@ -312,9 +312,23 @@ wake_destroy :: proc(l: ^Event_Loop) {
 }
 
 // ZSP: the wake's packet tied to its event and the port, as the loop goes to wait, if it is not already: from then on
-// a wake puts it on the port, and one sent already, as the loop worked, puts it there at once. Where the system will
-// not tie it, the loop is woken by APCs from then on (see _Event_Loop.wake_by_apc), its waits being alertable; and
-// `woken` says whether a wake set the event before it could know that, which then is not to be waited for.
+// a wake puts it on the port. Where the system will not tie it, the loop is woken by APCs from then on (see
+// _Event_Loop.wake_by_apc), its waits being alertable. `woken` says whether a wake set the event before the loop could
+// wait for it, which then is not to be waited for.
+//
+// A wake that set the event already, after the tick took `woken` and before this, the system says as it ties the packet
+// (AlreadySignaled), and it is taken as a wake here: the tick does not wait. Microsoft's documentation does not say
+// whether the packet is then put on the port (on Windows 11 it is, and the event, auto-reset, is reset as a wait on it
+// would reset it), so the loop counts on neither: the packet is taken back, off the port if it is there, and the event
+// reset. Both are then as they are before any wake, untied and not set, and the next arm ties the packet afresh. The
+// wake that set the event is had by this tick, which waits for nothing; so is one that sets it after the reset, whose
+// event, still set, then ends the next tick's wait at once: a spurious wake, a tick that does not wait, never a lost
+// one. Two system calls more, only where a wake races the arm.
+//
+// Where the cancel says STATUS_PENDING, which Microsoft's documentation says means the packet's completion "may" be
+// pending, the packet is counted as untied all the same. Should it come, wake_fired takes it, a spurious wake; should
+// the next arm be refused while it is on its way, the loop is woken by APCs from then on. Counted as tied, a packet
+// that never came would leave every later wake lost, and a tick waiting for as long as it takes waiting for ever.
 wake_arm :: proc(l: ^Event_Loop) -> (woken: bool) {
 	if l.wake_waiting || l.wake_by_apc { // only this thread changes either
 		return false
@@ -326,8 +340,13 @@ wake_arm :: proc(l: ^Event_Loop) -> (woken: bool) {
 		sync.atomic_store_explicit(&l.wake_by_apc, true, .Seq_Cst)
 		return win.WaitForSingleObject(l.wake, 0) == win.WAIT_OBJECT_0
 	}
-	l.wake_waiting = true
-	return false
+	if !signaled {
+		l.wake_waiting = true
+		return false
+	}
+	NtCancelWaitCompletionPacket(l.wake_packet, true) // whatever it says, untied (see above)
+	win.ResetEvent(l.wake)
+	return true
 }
 
 // ZSP: whether a completion taken from the port is the wake's packet, which is then to be tied again.
@@ -372,8 +391,12 @@ wait_for :: proc(l: ^Event_Loop, d: time.Duration) -> win.DWORD {
 		return win.INFINITE
 	case d == 0:
 		return 0
-	case l.timer != nil && timer_set(l, d):
-		return win.INFINITE
+	case l.timer != nil:
+		switch timer_set(l, d) {
+		case .Set:    return win.INFINITE
+		case .Due:    return 0 // fired already: the time waited for is up
+		case .Failed:
+		}
 	}
 	return wait_ms(d)
 }
@@ -397,7 +420,23 @@ timer_cancel :: proc(l: ^Event_Loop) {
 	}
 }
 
-timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
+Timer_Set :: enum {
+	Set,    // set, and its packet tied: its firing ends the port's wait
+	Due,    // fired already, as its packet was tied: not to be waited for
+	Failed, // the system would not set it, or tie its packet: the port waits for the time itself
+}
+
+// ZSP: the timer set to fire `d` from now, unless it is set for then already, and its packet tied to it and the port.
+//
+// A timer that fired before its packet was tied, as one set for a few microseconds can (on WING-PC, 43 to 60 of 5000
+// set for 100 ns to 10 µs and tied at once; none of 5000 at 50 µs), the system says as it ties the packet
+// (AlreadySignaled), as it says a wake's (wake_arm), and the loop then waits INFINITE. On Windows 11 the packet is put on
+// the port at once, and the timer, auto-reset, reset; Microsoft's documentation does not say so, and so the loop counts
+// on neither, as wake_arm does not: the packet is taken back, off the port if it is there, and counted as untied,
+// whatever the cancel says (a packet that comes all the same is taken by timer_fired, and ends a wait for nothing); the
+// timer's firing is taken if it is still there, so that the next time it is set and tied it is not said fired again;
+// and the time is up, not to be waited for. Two system calls more, only where the timer races the tie.
+timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> Timer_Set {
 	now := time.tick_now()
 	due := time.tick_add(now, d)
 	if l.timer_due == {} || time.tick_diff(now, l.timer_due) <= 0 || abs(time.tick_diff(l.timer_due, due)) > TIMER_SLACK {
@@ -408,7 +447,7 @@ timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
 		at := win.LARGE_INTEGER(-ticks)
 		if !win.SetWaitableTimerEx(l.timer, &at, 0, nil, nil, nil, 0) {
 			l.timer_due = {}
-			return false
+			return .Failed
 		}
 		l.timer_due = due
 	}
@@ -417,11 +456,17 @@ timer_set :: proc(l: ^Event_Loop, d: time.Duration) -> bool {
 		if win.NtAssociateWaitCompletionPacket(l.timer_packet, l.iocp, l.timer, nil, &l.timer, 0, 0, &signaled) != 0 {
 			CancelWaitableTimer(l.timer)
 			l.timer_due = {}
-			return false
+			return .Failed
+		}
+		if signaled {
+			NtCancelWaitCompletionPacket(l.timer_packet, true) // whatever it says, untied (see above)
+			win.WaitForSingleObject(l.timer, 0)
+			l.timer_due = {}
+			return .Due
 		}
 		l.timer_waiting = true
 	}
-	return true
+	return .Set
 }
 
 // ZSP: a wait in whole milliseconds, rounded up, and short of INFINITE (odin-lang/Odin#8647). Upstream truncated it: a
