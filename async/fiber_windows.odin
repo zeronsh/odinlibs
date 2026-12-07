@@ -58,6 +58,7 @@ fiber_switch :: #force_inline proc "contextless" (from, to: ^Fiber) {
 @(private = "file")
 fiber_start :: proc "system" (param: rawptr) {
 	f := (^Fiber)(param)
+	overflow_fiber_begin()
 	f.entry(f)
 }
 
