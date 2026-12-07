@@ -156,7 +156,13 @@ task's guard. If it is, it writes "async: task stack overflow: the task started 
 N KiB" with nothing but `write`, and aborts. Any other fault goes to the handler that was there before, or to the
 system's default, as if ours were not there. On Windows a vectored handler does the same for
 `EXCEPTION_STACK_OVERFLOW` raised on a loop's thread while a task runs. Tested by building and running a program
-that overflows (`tests/overflow`), and one that faults otherwise.
+that overflows (`tests/overflow`), and one that faults otherwise. The Windows handler runs on what the overflow leaves of the
+task's own stack, after the context the system saved there: measured on hosted runners (windows-2025, 2026-12), some
+13.4 KiB on EPYC 7763 and 11.8 KiB on Zen 4 (AVX-512's state), and it dies without a word only with some 6 KiB (Zen 4)
+to 8 KiB (EPYC 7763) more of it taken. Once, in some 35 runs, overflow_is_named saw nothing said with no more taken than that; the
+cause is unknown (the margin measured does not explain it), and the test now says the process's exit state when it
+fails. A larger `SetThreadStackGuarantee` would widen the margin, at 4 KiB committed per fiber for each 4 KiB past
+8 KiB (the default): not done while nothing shows it is the margin that failed.
 
 ## Scheduling
 

@@ -55,6 +55,7 @@ Conn :: struct {
 	fragment_opcode: Opcode,
 	fragmented:      bool,
 	close_sent:      bool,
+	ended:           bool, // the peer closed the connection: what it sent before that is read first
 }
 
 Dial_Options :: struct {
@@ -215,19 +216,28 @@ fill :: proc(conn: ^Conn) -> Error {
 		resize(&conn.buffer, remaining)
 		conn.consumed = 0
 	}
+	if conn.ended {
+		return .Closed
+	}
+	// What arrived before the connection ended is read first: a server that sends a close frame and closes at once (as
+	// Rivet's gateway does) often has both arrive together, and the frame would else be lost to the end.
 	chunk: [64 * 1024]byte
+	got := false
 	for {
 		received: c.size_t
 		#partial switch curl.easy_recv(conn.handle, raw_data(chunk[:]), len(chunk), &received) {
 		case .E_OK:
 			if received == 0 {
-				return .Closed
+				conn.ended = true
+				return nil if got else .Closed
 			}
 			append(&conn.buffer, ..chunk[:received])
+			got = true
 		case .E_AGAIN:
 			return nil
 		case:
-			return .Closed
+			conn.ended = true
+			return nil if got else .Closed
 		}
 	}
 }
@@ -281,7 +291,9 @@ next :: proc(conn: ^Conn) -> (message: Message, ok: bool, err: Error) {
 
 		switch opcode {
 		case .Ping:
-			write(conn, .Pong, payload) or_return
+			// A pong that cannot be written says the connection is going: what is buffered behind the ping (a close
+			// frame, say) is read all the same, and the end is said once it has been, as for a close frame's answer.
+			_ = write(conn, .Pong, payload)
 		case .Pong:
 		case .Close:
 			if !conn.close_sent {
@@ -326,6 +338,9 @@ read :: proc(conn: ^Conn, timeout_ms: int) -> (message: Message, err: Error) {
 		message, found = next(conn) or_return
 		if found {
 			return message, nil
+		}
+		if conn.ended {
+			return {}, .Closed
 		}
 		wait(conn, .Readable, timeout_ms) or_return
 		fill(conn) or_return
