@@ -11,45 +11,99 @@
 // timer told to its port, and makes macOS's timers, and a tick's wait, critical ones.
 //
 // How late stock's are is the system's, then, and so is whether it shows at all: on GitHub's Windows runners a port's
-// waits of 20 ms have of late ended anywhere from on time to 13 ms late, and stock's timeouts with them, a median 3 to
-// 7 ms late; on an idle Mac they are coalesced by little. So the system's own wait, made as stock makes its, is timed
-// beside the loop's: on Windows the port's wait in whole milliseconds, truncated, again until the time is up (as stock
-// waits, and is ticked until its timeout is due); on macOS a kqueue timer that is not critical, waited for by kevent.
-// Each of 21 rounds times one of those and then one of the loop's timeouts, each of 20 ms, and the median of how late
-// each was is taken. (Ours, in the same process, may make the system's own waits less late: its timer is a
-// high-resolution one, which on Windows asks for a faster clock while it is set. Ours is held to FIXED all the same.)
+// waits of 20 ms have ended anywhere from on time to 13 ms late, the runner's clock going from fine to coarse and back
+// within a run, so that the medians of stock's and of the system's own, over rounds of each in turn, have been 2.6 to 25
+// times apart (stock's 0.26 ms against the system's 6.37, a nightly BROKEN 40 minutes before; 5.16 against 1.96, the
+// release). So each of the loop's timeouts is judged by the system's own waits about it, made as stock makes its: on
+// Windows the port's wait in whole milliseconds, truncated, again until the time is up (as stock waits, and is ticked
+// until its timeout is due); on macOS a kqueue timer that is not critical, waited for by kevent. A round is one of the
+// loop's timeouts of 20 ms, with a system wait of as long before it and one after it; on Windows, one beside it too, on
+// a thread of its own, begun as the timeout is made, which ends on the same clock as the loop's. N rounds, 2N + 1 waits
+// one after another.
 //
-// Prints one line and exits 0, "BROKEN: ..." or "FIXED: ..." (judge, below). BROKEN if the loop's were 4 ms late or
-// more at the median; or, where the system's own waits were 4 ms late or more, if the loop's were at least half as late
-// as those. A loop that waits as the system does is about as late as it is: stock was 0.67 to 0.99 of the system's on
-// the runners (5.6 ms against 7.3, 7.1 against 10.65, 77 against 78), and 12.0 against 11.9 on WING-PC; one that does
-// not is on time whatever the system's are, ours 0.3 to 0.6 ms against 11.9. Half is between them by a wide margin each
-// way. Where the system's own waits were less than 4 ms late at the median, a line before it says so ("UNSHOWN: ..."):
-// no loop that waits as the system does could be shown 4 ms late, and a FIXED from stock then shows nothing, of stock or
-// of upstream (tests/upstream/run.sh). There, below the line, the loop is held to it alone: half of a system's waits
-// made fine by a faster clock (0.6 µs on WING-PC) would hold even ours to nothing. Ours is held to FIXED either way.
-// Anything else is the repro's own failure. Run by .github/workflows/upstream.yml, through tests/upstream/run.sh,
-// against stock core:nbio and against ours.
+// A round is coarse where each of its system waits was LATE (4 ms) late or more: the system delayed its waits as far
+// as the bug needs before the loop's timeout and after it, and on Windows as it waited. In a coarse round a loop that
+// waits as the system does is late as the system's waits are, and one that does not is on time whatever the clock. The
+// loop is late as the system was at LATE / 2 or more: half the least each of the round's system waits was late. Not half
+// of how late they were: on a coarse clock that is wherever in the clock's period a wait ends, 0 to 13 ms on the
+// runners, and stock's with it, so that half of one wait's would be a bar stock's missed by chance. Prints one line and
+// exits 0 (judge, below):
+//   - "BROKEN: ..." if the loop's timeouts were LATE late or more at the median of all rounds, whatever the clock; or if,
+//     of COARSE coarse rounds or more, it was late as the system was in most.
+//   - "FIXED: ..." otherwise.
+// Where there were fewer than COARSE coarse rounds a line before it says so ("UNSHOWN: ..."): the system did not delay
+// its waits as the bug needs for long enough to show it, and a FIXED from stock then shows nothing, of stock or of
+// upstream (tests/upstream/run.sh). Ours is held to FIXED either way: to the line at the median of all rounds, and to
+// being on time in most coarse ones.
+//
+// The wait beside is Windows's, for a clock that changes between waits. Without it, a clock coarse at each wait of the
+// system's and fine at each of the loop's, as the nightly's medians had it, made every round coarse and the loop on time
+// in each, FIXED; and one that changed every wait or two had stock FIXED in a third to four fifths of runs (a simulation
+// of the judgement, 4,000 runs each of clocks coarse for 1.5 to 80 waits at a time and fine for 1.5 to 40, the coarse
+// clock's lateness the same for each wait or anywhere in its period). With it, stock was FIXED in none of those runs,
+// and ours BROKEN in none: a clock that changes as often makes few rounds coarse, and the repro says UNSHOWN. On macOS a
+// timer that is not critical, set beside the loop's, is coalesced with it: stock's were then 2.0 ms late on an idle M5,
+// where they are 6.6 to 7.6 ms alone, and no round was coarse. macOS's coalescing does not come and go as the runners'
+// clock does, and before and after do there.
+//
+// COARSE is 9: of a majority of 9 or more, a loop late as the system in each coarse round with a chance of 0.9 misses
+// with one of under 0.001 (0.8: 0.02), and one late so with a chance of 0.05 reaches with one of 0.00003. N is 81
+// rather than 21 or 61, that a clock coarse a fifth to a third of the time, in stretches, gives COARSE coarse rounds in
+// more runs. On WING-PC (Windows 11) a run takes some 5 s; stock was BROKEN, its timeouts and the system's waits some
+// 12 ms late, as late in 80 or 81 rounds of 80 or 81 coarse; ours FIXED, 0.47 to 0.54 ms late at the median, 2 ms late
+// or more in 0 to 3 of 80 or 81 coarse rounds; ours without its timer BROKEN. With the repro's own process asking for a
+// fine clock and giving it up again every 300 ms, as a runner's clock goes, stock was BROKEN from 23 to 25 coarse
+// rounds, as late in each, though 33 to 80 µs late at the median of all (which the medians alone took for FIXED); ours
+// FIXED, 2 ms late in 0 or 1 of 26; every 60 ms, UNSHOWN, 0 to 2 rounds coarse. On home-laptop (M5) stock was BROKEN,
+// 6.6 to 7.6 ms late at the median, as late in 30 to 41 of 38 to 49 coarse rounds; ours FIXED, on time in each of 36 to
+// 51; in the background (taskpolicy -b), where macOS coalesces as on CI, stock some 185 ms late in each of 81 coarse
+// rounds, a run 34 s, and ours on time in each. Anything else is the repro's own failure. Run by
+// .github/workflows/upstream.yml, through tests/upstream/run.sh, against stock core:nbio and against ours.
 package nbio_timer_late
 
 import "core:fmt"
 import "core:nbio"
 import "core:os"
 import "core:slice"
+@(require) import "core:sync"
 @(require) import kq "core:sys/kqueue"
 @(require) import "core:sys/posix"
 @(require) import win "core:sys/windows"
+@(require) import "core:thread"
 import "core:time"
 
-N :: 21
+N :: 81 // rounds
 WAIT :: 20 * time.Millisecond
-LATE :: 4 * time.Millisecond // the loop's, at the median: BROKEN at this or more; the system's, for the bug to show
+LATE :: 4 * time.Millisecond // the loop's at the median of all rounds, BROKEN at this; each system wait's in a coarse round
+COARSE :: 9 // coarse rounds, at the least, for the loop to be judged by them
 
-// Whether the loop's timeouts, `late` at the median, were late as stock's are, the system's own waits `own` late at
-// the median; and whether the system delayed its waits as far as the bug needs to be shown at all (see above).
-judge :: proc(late, own: time.Duration) -> (broken, shown: bool) {
-	shown = own >= LATE
-	broken = late >= LATE || (shown && late >= own / 2)
+Judged :: struct {
+	broken, shown:   bool,
+	median:          time.Duration, // the loop's lateness, at the median of all rounds
+	coarse, as_late: int, // rounds whose system waits were all LATE late or more; of those, the loop's LATE / 2 or more
+}
+
+// Whether a system wait is made beside each of the loop's (see above): on Windows, not on macOS.
+BESIDE :: ODIN_OS == .Windows
+
+// The loop's timeouts judged, `late[i]` late, each between the system's own waits `own[i]` and `own[i + 1]`, and, if
+// `during` is given, beside `during[i]`, made on another thread as it was.
+judge :: proc(late, own: []time.Duration, during: []time.Duration = nil) -> (j: Judged) {
+	assert(len(own) == len(late) + 1 && (during == nil || len(during) == len(late)))
+	for l, i in late {
+		if own[i] < LATE || own[i + 1] < LATE || (during != nil && during[i] < LATE) {
+			continue
+		}
+		j.coarse += 1
+		if l >= LATE / 2 {
+			j.as_late += 1
+		}
+	}
+	sorted := slice.clone(late, context.temp_allocator)
+	slice.sort(sorted)
+	j.median = sorted[len(sorted) / 2]
+	j.shown = j.coarse >= COARSE
+	j.broken = j.median >= LATE || (j.shown && 2 * j.as_late > j.coarse)
 	return
 }
 
@@ -63,16 +117,44 @@ main :: proc() {
 		fmt.eprintln("the system's own wait could not be made")
 		os.exit(2)
 	}
-	late, own: [N]time.Duration
+	// The system's own wait beside each of the loop's, on a thread of its own, begun as the loop's timeout is made.
+	Beside :: struct {
+		system:   System,
+		go, done: sync.Sema,
+		stop:     bool,
+		took:     time.Duration,
+	}
+	when BESIDE {
+		beside: Beside
+		if !system_init(&beside.system) {
+			fmt.eprintln("the system's own wait could not be made")
+			os.exit(2)
+		}
+		waiter := thread.create_and_start_with_poly_data(&beside, proc(b: ^Beside) {
+			for {
+				sync.sema_wait(&b.go)
+				if sync.atomic_load(&b.stop) {
+					return
+				}
+				b.took = system_wait(&b.system, WAIT)
+				sync.sema_post(&b.done)
+			}
+		})
+	}
+	late, during: [N]time.Duration
+	own: [N + 1]time.Duration
+	own[0] = system_wait(&system, WAIT)
 	for i in 0 ..< N {
-		own[i] = system_wait(&system, WAIT)
-		// The loop's time brought up to now, which the wait above left behind: stock counts a timeout from its last
+		// The loop's time brought up to now, which the wait before left behind: stock counts a timeout from its last
 		// tick (nbio_timeout_from_another_thread), and one made now would fire at once.
 		if err := nbio.tick(0); err != nil {
 			fmt.eprintln("tick failed:", err)
 			os.exit(2)
 		}
 		fired := false
+		when BESIDE {
+			sync.sema_post(&beside.go)
+		}
 		start := time.tick_now()
 		nbio.timeout_poly(WAIT, &fired, proc(_: ^nbio.Operation, fired: ^bool) { fired^ = true })
 		for !fired {
@@ -82,16 +164,26 @@ main :: proc() {
 			}
 		}
 		late[i] = time.tick_since(start) - WAIT
+		when BESIDE {
+			sync.sema_wait(&beside.done)
+			during[i] = beside.took
+		}
+		own[i + 1] = system_wait(&system, WAIT)
 	}
-	slice.sort(late[:])
-	slice.sort(own[:])
-	median, own_median := late[N / 2], own[N / 2]
-	said := fmt.tprintf("timeouts of %v fired a median %v late (least %v, most %v); the system's own waits of as long, made as stock makes its, %v late (least %v, most %v)", WAIT, median, late[0], late[N - 1], own_median, own[0], own[N - 1])
-	broken, shown := judge(median, own_median)
-	if !shown {
-		fmt.printfln("UNSHOWN: the system's own waits of %v were %v late at the median, under %v: it did not delay them as the bug needs, and a loop's on time shows nothing", WAIT, own_median, LATE)
+	when BESIDE {
+		sync.atomic_store(&beside.stop, true)
+		sync.sema_post(&beside.go)
+		thread.join(waiter)
+		thread.destroy(waiter)
 	}
-	if broken {
+	j := judge(late[:], own[:], during[:] if BESIDE else nil)
+	sorted_own := slice.clone(own[:], context.temp_allocator)
+	slice.sort(sorted_own)
+	said := fmt.tprintf("timeouts of %v fired a median %v late; in %d of %d rounds the system's own waits of as long, made as stock makes its, either side of the loop's timeout%s, were %v late or more, and in %d of those the loop's %v late or more (the system's own a median %v late, least %v, most %v)", WAIT, j.median, j.coarse, N, " and beside it" if BESIDE else "", LATE, j.as_late, LATE / 2, sorted_own[N / 2], sorted_own[0], sorted_own[N])
+	if !j.shown {
+		fmt.printfln("UNSHOWN: in %d of %d rounds the system's own waits of %v either side%s were %v late or more, fewer than %d: it did not delay them as the bug needs, and a loop's on time shows nothing", j.coarse, N, WAIT, " and beside" if BESIDE else "", LATE, COARSE)
+	}
+	if j.broken {
 		fmt.printfln("BROKEN: %s", said)
 	} else {
 		fmt.printfln("FIXED: %s", said)
