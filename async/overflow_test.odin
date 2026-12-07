@@ -36,7 +36,7 @@ overflow_is_named :: proc(t: ^testing.T) {
 	// Both: core:os says every Windows process succeeded, whatever its exit code.
 	testing.expectf(t, !state.success || state.exit_code != 0, "it overflowed and lived: %v", state)
 	testing.expectf(t, strings.contains(string(stderr), "async: task stack overflow: the task started at main.odin(12)"),
-		"it said: %s", stderr)
+		"it said: %s (%v)", stderr, state)
 
 	state2, stdout2, stderr2, run_err2 := os.process_exec({command = {exe, "segv"}}, context.allocator)
 	defer delete(stdout2)
