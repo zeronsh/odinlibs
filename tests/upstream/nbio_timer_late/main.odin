@@ -19,11 +19,16 @@
 // each was is taken. (Ours, in the same process, may make the system's own waits less late: its timer is a
 // high-resolution one, which on Windows asks for a faster clock while it is set. Ours is held to FIXED all the same.)
 //
-// Prints one line and exits 0: "BROKEN: ..." if the loop's were 4 ms late or more at the median, "FIXED: ..." if less.
-// Where the system's own waits were less than 8 ms late at the median, a line before it says so ("UNSHOWN: ..."): the
-// system did not delay its waits as the bug needs, and a FIXED from stock then shows nothing, of stock or of upstream
-// (tests/upstream/run.sh). Ours is held to FIXED either way: its timeouts are on time whatever the system's own waits
-// are. Anything else is the repro's own failure. Run by .github/workflows/upstream.yml, through tests/upstream/run.sh,
+// Prints one line and exits 0, "BROKEN: ..." or "FIXED: ..." (judge, below). BROKEN if the loop's were 4 ms late or
+// more at the median; or, where the system's own waits were 4 ms late or more, if the loop's were at least half as late
+// as those. A loop that waits as the system does is about as late as it is: stock was 0.67 to 0.99 of the system's on
+// the runners (5.6 ms against 7.3, 7.1 against 10.65, 77 against 78), and 12.0 against 11.9 on WING-PC; one that does
+// not is on time whatever the system's are, ours 0.3 to 0.6 ms against 11.9. Half is between them by a wide margin each
+// way. Where the system's own waits were less than 4 ms late at the median, a line before it says so ("UNSHOWN: ..."):
+// no loop that waits as the system does could be shown 4 ms late, and a FIXED from stock then shows nothing, of stock or
+// of upstream (tests/upstream/run.sh). There, below the line, the loop is held to it alone: half of a system's waits
+// made fine by a faster clock (0.6 µs on WING-PC) would hold even ours to nothing. Ours is held to FIXED either way.
+// Anything else is the repro's own failure. Run by .github/workflows/upstream.yml, through tests/upstream/run.sh,
 // against stock core:nbio and against ours.
 package nbio_timer_late
 
@@ -38,8 +43,15 @@ import "core:time"
 
 N :: 21
 WAIT :: 20 * time.Millisecond
-LATE :: 4 * time.Millisecond // the loop's, at the median: BROKEN at this or more
-SHOWN :: 8 * time.Millisecond // the system's own, at the median: the bug can show only at this or more
+LATE :: 4 * time.Millisecond // the loop's, at the median: BROKEN at this or more; the system's, for the bug to show
+
+// Whether the loop's timeouts, `late` at the median, were late as stock's are, the system's own waits `own` late at
+// the median; and whether the system delayed its waits as far as the bug needs to be shown at all (see above).
+judge :: proc(late, own: time.Duration) -> (broken, shown: bool) {
+	shown = own >= LATE
+	broken = late >= LATE || (shown && late >= own / 2)
+	return
+}
 
 main :: proc() {
 	if err := nbio.acquire_thread_event_loop(); err != nil {
@@ -75,10 +87,11 @@ main :: proc() {
 	slice.sort(own[:])
 	median, own_median := late[N / 2], own[N / 2]
 	said := fmt.tprintf("timeouts of %v fired a median %v late (least %v, most %v); the system's own waits of as long, made as stock makes its, %v late (least %v, most %v)", WAIT, median, late[0], late[N - 1], own_median, own[0], own[N - 1])
-	if own_median < SHOWN {
-		fmt.printfln("UNSHOWN: the system's own waits of %v were %v late at the median, under %v: it did not delay them as the bug needs, and a loop's on time shows nothing", WAIT, own_median, SHOWN)
+	broken, shown := judge(median, own_median)
+	if !shown {
+		fmt.printfln("UNSHOWN: the system's own waits of %v were %v late at the median, under %v: it did not delay them as the bug needs, and a loop's on time shows nothing", WAIT, own_median, LATE)
 	}
-	if median >= LATE {
+	if broken {
 		fmt.printfln("BROKEN: %s", said)
 	} else {
 		fmt.printfln("FIXED: %s", said)

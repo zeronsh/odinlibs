@@ -355,3 +355,69 @@ loop_takes_a_wake_the_system_says_as_it_ties_the_packet :: proc(t: ^testing.T) {
 	testing.expectf(t, took >= 40 * time.Millisecond && took < time.Second, "a tick of 2 s, woken from another thread 50 ms on, took %v", took)
 	testing.expect(t, !nbio.wakes_by_apc(), "the loop could no longer tie the wake's packet, and is woken by APCs")
 }
+
+// A tick's timer that fires before its packet is tied to it, as one set for a few microseconds can (on WING-PC 43 to
+// 60 of 5000 set for 100 ns to 10 µs and tied at once), is said by the system as the packet is tied, and the loop then
+// waits for as long as it takes, for the packet: the tick takes it as the time being up, and does not wait. Here the
+// timer has fired already as a tick of 300 ms ties its packet: the test fires it, and has the loop take it as set for
+// that tick's time already, so that the tick ties its packet without setting it again (tried again if the tick's time
+// was further from that than the loop lets go, and it set the timer after all). The tick ends at once; a thread wakes it
+// if it waits a second, and says so. The timer is not left fired, nor its packet tied, and the next tick of 100 ms waits
+// its time, and no more. Where the loop has no timer, its waits are the port's, and there is no packet to tie.
+@(test)
+loop_takes_a_timer_the_system_says_fired_as_it_ties_the_packet :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	if !nbio.waits_timed_finely() {
+		return
+	}
+	Watch :: struct {
+		loop:  ^nbio.Event_Loop,
+		since: i64, // when the tick under way began, as a time.Tick's; 0 between ticks
+		stop:  bool,
+		woke:  int,
+	}
+	l := nbio.current_thread_event_loop()
+	w := Watch{loop = l}
+	watcher := thread.create_and_start_with_poly_data(&w, proc(w: ^Watch) {
+		for !sync.atomic_load(&w.stop) {
+			if since := sync.atomic_load(&w.since); since != 0 && time.tick_since(time.Tick{since}) > time.Second {
+				sync.atomic_compare_exchange_strong(&w.since, since, 0)
+				sync.atomic_add(&w.woke, 1)
+				nbio.wake_up(w.loop)
+			}
+			time.sleep(10 * time.Millisecond)
+		}
+	})
+	WAIT :: 300 * time.Millisecond
+	took: time.Duration
+	tries := 0
+	for tries < 20 && sync.atomic_load(&w.woke) == 0 {
+		tries += 1
+		at := win.LARGE_INTEGER(-1) // 100 ns from now
+		testing.expect(t, bool(win.SetWaitableTimerEx(l.timer, &at, 0, nil, nil, nil, 0)))
+		time.sleep(2 * time.Millisecond) // fired
+		start := time.tick_now()
+		l.timer_due = time.tick_add(start, WAIT)
+		sync.atomic_store(&w.since, start._nsec)
+		testing.expect(t, nbio.tick(WAIT) == nil)
+		sync.atomic_store(&w.since, 0)
+		took = time.tick_since(start)
+		if took < WAIT / 2 {
+			break
+		}
+	}
+	sync.atomic_store(&w.stop, true)
+	thread.join(watcher)
+	thread.destroy(watcher)
+	testing.expectf(t, w.woke == 0, "a tick of %v, its timer fired as it tied the packet, waited a second, until woken from another thread", WAIT)
+	testing.expectf(t, took < WAIT / 2, "a tick of %v, its timer fired as it tied the packet, took %v (%d tries)", WAIT, took, tries)
+	testing.expect(t, win.WaitForSingleObject(l.timer, 0) != win.WAIT_OBJECT_0, "the timer was left fired")
+	testing.expect(t, !l.timer_waiting, "the timer's packet was left tied")
+
+	start := time.tick_now()
+	testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
+	took = time.tick_since(start)
+	testing.expectf(t, took >= 95 * time.Millisecond && took < time.Second, "the next tick of 100 ms took %v", took)
+}
