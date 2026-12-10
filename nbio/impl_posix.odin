@@ -62,6 +62,7 @@ _Operation :: struct {
 	flags:  Operation_Flags,
 	result: i64,
 	given_at: u64, // ZSP: for a retired operation, the changes given by which it may go back to the pool
+	named_at: u64, // ZSP: the changes queued up to the last that names it to kqueue (see named)
 }
 
 @(private="package")
@@ -822,14 +823,15 @@ handle_completed :: proc(op: ^Operation) {
 	} 
 
 	cleanup :: proc(op: ^Operation) {
-		if .Has_Timeout in op._impl.flags || .Deleted in op._impl.flags {
+		if .Has_Timeout in op._impl.flags || .Deleted in op._impl.flags || op._impl.named_at > op.l.given {
 			if .Has_Timeout in op._impl.flags {
 				remove_link_timeout(op)
 			}
 			// ZSP: kqueue has its timer, with this operation in it, until the deletion just queued is given to it, which
 			// may be ticks away when the queue is full: it goes back to the pool only then (see _Event_Loop.retired).
 			// Upstream put it back at once, and a timer firing meanwhile handed the loop an operation freed or reused.
-			// So too one whose event's deletion is queued (timeout_and_delete).
+			// So too one whose event's deletion is queued (timeout_and_delete), and one a change still held names
+			// (named), as kqueue will name it when given that change, in an event or in a word of the change's failing.
 			if !op.detached {
 				op._impl.flags += {.Retired}
 				op._impl.given_at = queued(op.l)
@@ -1491,7 +1493,7 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 		_, err := map_insert(&op.l.submitted, key, op)
 		ensure(err == nil, "allocation failure")
 
-		append_pending(op.l, kq.KEvent {
+		named(op.l, op, kq.KEvent {
 			filter = filter,
 			ident  = ident,
 			flags  = {.Add, .Enable, .One_Shot},
@@ -1515,6 +1517,15 @@ add_pending :: proc(op: ^Operation, filter: kq.Filter, ident: uintptr) {
 // let a retired operation go back to the pool while its timer's deletion was still held (see _Event_Loop.retired).
 queued :: #force_inline proc(l: ^Event_Loop) -> u64 {
 	return l.given + u64(len(l.pending)) + u64(queue.len(l.overflow))
+}
+
+// ZSP: a change that names an operation (udata), queued in order with every other: kqueue names the operation from
+// when it is given that change, in what it says came, or in a word of the change's failing (an addition for a socket
+// closed by then: EBADF), until it is given the next change for the same event. Until then the operation is not put
+// back in the pool, nor reused (see cleanup), and what kqueue says of it once it is done with is ignored (`.Retired`).
+named :: #force_inline proc(l: ^Event_Loop, op: ^Operation, ev: kq.KEvent) {
+	append_pending(l, ev)
+	op._impl.named_at = queued(l)
 }
 
 append_pending :: #force_inline proc(l: ^Event_Loop, ev: kq.KEvent) {
@@ -1650,30 +1661,20 @@ timeout_and_delete :: proc(target: ^Operation) {
 			_, err := map_insert(&target.l.submitted, key, target._impl.next)
 			ensure(err == nil, "allocation failure")
 
-			ev := kq.KEvent{
+			// ZSP: queued in order, behind what is held already, as any other change is; and the operation taken out
+			// kept from the pool until it is given, as kqueue names it until then (named). Upstream appended it to
+			// pending where there was room, and the operation went back to the pool at once: a later change, as the
+			// removal of the next in line in turn, named one put back by then, and kqueue said so where the socket was
+			// closed by the time it was given (EBADF): `op.type != .None` on macOS. Where pending was full it gave it
+			// at once, ahead of an earlier change for the same event still held, which then named an operation done
+			// with to kqueue for good.
+			named(target.l, target._impl.next, kq.KEvent{
 				filter = filter,
 				ident  = ident,
 				flags  = {.Add, .Enable, .One_Shot},
 				udata  = target._impl.next,
-			}
-			if append(&target.l.pending, ev) == 0 {
-				warn("just removed the head operation of a list of multiple, and the queue is full, have to force this update through inefficiently")
-				// This has to happen the next time we submit or we could have udata pointing wrong.
-				// Very inefficient but probably never hit.
-
-				// Makes kevent return a receipt for our addition, so we don't take any new events from it.
-				// This forces .Error to be added and data being 0 means it's added.
-				ev.flags += {.Receipt}
-
-				timeout: posix.timespec
-				n, err := kq.kevent(target.l.kqueue, ([^]kq.KEvent)(&ev)[:1], ([^]kq.KEvent)(&ev)[:1], &timeout)
-				assert(n   == 1)
-				assert(err == nil)
-
-				// The receipt flag makes this occur on the event.
-				assert(.Error in ev.flags)
-				assert(ev.data == 0)
-			}
+			})
+			target._impl.named_at = queued(target.l)
 		}
 
 		target._impl.next = nil

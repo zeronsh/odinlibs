@@ -1127,3 +1127,149 @@ loop_keeps_the_timeout_of_a_detached_op_reexecuted_in_its_callback :: proc(t: ^t
 		"detached poll re-executed in callback: calls=%d second=%v (want 2, Timeout)", st.calls, st.second)
 }
 
+
+// Whether the loop is kqueue's, where the reads of one socket wait on one event of the system's, which names the first
+// of them in line.
+@(private)
+KQUEUE :: ODIN_OS == .Darwin || ODIN_OS == .FreeBSD || ODIN_OS == .OpenBSD || ODIN_OS == .NetBSD
+
+// Reads of one socket, the first `timing_out` of them with a timeout, the first due first and the rest 1 ms apart,
+// given to the system and then let time out together, in one tick, in the order they were made: as each first in line
+// goes, kqueue is to be given the socket's event afresh, naming the next in line, which is then the next to go, before
+// that change is given. The rest wait, with no timeout, called back with `last`. `first_out` is called as the first
+// times out. line_up says whether it went so: whether none had timed out before, and all did in that tick.
+@(private)
+Lined_Up :: struct {
+	socket:    net.UDP_Socket,
+	reads:     [3]^nbio.Operation,
+	timed_out: int,
+	buf:       [1]byte,
+	first_out: proc(l: ^Lined_Up),
+	last:      proc(op: ^nbio.Operation, l: ^Lined_Up),
+}
+
+@(private)
+line_up :: proc(t: ^testing.T, l: ^Lined_Up, timing_out: int) -> (together: bool, ok: bool) {
+	socket, err := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, err == nil && net.bind(socket, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	l.socket = socket
+	for i in 0 ..< len(l.reads) {
+		if i < timing_out {
+			l.reads[i] = nbio.recv_poly2(socket, {l.buf[:]}, l, i, proc(op: ^nbio.Operation, l: ^Lined_Up, i: int) {
+				l.reads[i] = nil
+				l.timed_out += int(op.recv.err == nbio.UDP_Recv_Error.Timeout)
+				if i == 0 && l.first_out != nil {
+					l.first_out(l)
+				}
+			}, timeout = 20 * time.Millisecond + time.Duration(i) * time.Millisecond)
+		} else {
+			l.reads[i] = nbio.recv_poly2(socket, {l.buf[:]}, l, i, proc(op: ^nbio.Operation, l: ^Lined_Up, i: int) {
+				l.reads[i] = nil
+				l.last(op, l)
+			})
+		}
+	}
+	testing.expect(t, nbio.tick(0) == nil)
+	given := l.timed_out == 0
+	time.sleep(50 * time.Millisecond)
+	testing.expect(t, nbio.tick(0) == nil)
+	together = given && l.timed_out == timing_out
+	for start := time.tick_now(); l.timed_out < timing_out && time.tick_since(start) < 5 * time.Second; {
+		testing.expect(t, nbio.tick(10 * time.Millisecond) == nil)
+	}
+	return together, testing.expectf(t, l.timed_out == timing_out, "%d of %d reads timed out", l.timed_out, timing_out)
+}
+
+// Three reads of one socket timed out together (line_up), and the socket then closed: kqueue, given the changes held,
+// says each addition for the socket failed (EBADF), naming the operation the change named. core:nbio put the first in
+// line back in the pool as soon as the next was named in its place, though a change still held named it: the second
+// was in the pool by the time kqueue named it, and the loop failed `op.type != .None` (ZSP's host tests on macOS,
+// 2026-12-10). Meaningful where the loop is kqueue's; elsewhere these are only reads timed out.
+@(test)
+loop_keeps_an_operation_a_held_change_names :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	tested := false
+	for _ in 0 ..< 5 {
+		l: Lined_Up
+		together, ok := line_up(t, &l, 3)
+		if l.socket != {} {
+			net.close(l.socket)
+		}
+		testing.expect(t, nbio.tick(0) == nil)
+		if !ok || together {
+			tested = together
+			break
+		}
+	}
+	testing.expect(t, tested || !KQUEUE, "the reads never timed out together, in one tick")
+}
+
+// Two reads of one socket timed out together, and a third left waiting (line_up), where the first one's callback fills
+// what kqueue is given in one call, with other reads' timers, before the second's turn comes. core:nbio gave kqueue the
+// socket's event afresh, naming the third, at once then, ahead of the change naming the second, still held: given
+// later, that left kqueue naming the second, done with and back in the pool, for good. A datagram sent to the socket
+// then failed `op.type != .None`, where the third was to read it. Meaningful where the loop is kqueue's.
+@(test)
+loop_gives_kqueue_its_changes_in_the_order_made :: proc(t: ^testing.T) {
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors) // the loop warns of each change it holds back
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	if !testing.expect(t, serr == nil) {
+		return
+	}
+	defer net.close(sender)
+	Filled :: struct {
+		using lined: Lined_Up,
+		t:           ^testing.T,
+		later:       Timing_Out,
+		held:        bool,
+		read:        int,
+	}
+	tested := false
+	for _ in 0 ..< 5 {
+		f: Filled
+		f.t = t
+		f.first_out = proc(l: ^Lined_Up) {
+			f := cast(^Filled)l
+			time_out_reads(f.t, &f.later, #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 1, time.Hour)
+			f.held = loop_held_back()
+		}
+		f.last = proc(op: ^nbio.Operation, l: ^Lined_Up) {
+			f := cast(^Filled)l
+			f.read = op.recv.received if op.recv.err == nil else -1
+		}
+		together, ok := line_up(t, &f.lined, 2)
+		if !ok {
+			if f.socket != {} {
+				net.close(f.socket)
+			}
+			end_reads(t, &f.later)
+			break
+		}
+		at, _ := net.bound_endpoint(f.socket)
+		net.send_udp(sender, {7}, at)
+		for start := time.tick_now(); f.read == 0 && time.tick_since(start) < 5 * time.Second; {
+			wait := 10 * time.Millisecond
+			if loop_held_back() {
+				wait = 0
+			}
+			testing.expect(t, nbio.tick(wait) == nil)
+		}
+		testing.expectf(t, f.read == 1, "the read left waiting read %d bytes", f.read)
+		end_reads(t, &f.later)
+		net.close(f.socket)
+		if together {
+			testing.expect(t, f.held || !KQUEUE, "the first read's callback held nothing back")
+			tested = true
+			break
+		}
+	}
+	testing.expect(t, tested || !KQUEUE, "the reads never timed out together, in one tick")
+}
