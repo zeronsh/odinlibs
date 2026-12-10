@@ -1273,3 +1273,67 @@ loop_gives_kqueue_its_changes_in_the_order_made :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, tested || !KQUEUE, "the reads never timed out together, in one tick")
 }
+
+@(test)
+loop_keeps_a_read_taken_out_of_line_until_kqueue_names_the_next :: proc(t: ^testing.T) {
+	when !KQUEUE {
+		return
+	}
+	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
+	defer nbio.release_thread_event_loop()
+	defer settle(t)
+	quieted: testlog.Quiet
+	context.logger = testlog.quiet(t, &quieted, .Below_Errors)
+	sender, serr := net.make_unbound_udp_socket(.IP4)
+	s, err := nbio.create_udp_socket(.IP4)
+	f, ferr := nbio.create_udp_socket(.IP4)
+	if !testing.expect(t, serr == nil && err == nil && ferr == nil) {
+		return
+	}
+	defer net.close(sender)
+	defer net.close(s)
+	defer net.close(f)
+	if !testing.expect(t, net.bind(s, {net.IP4_Loopback, 0}) == nil && net.bind(f, {net.IP4_Loopback, 0}) == nil) {
+		return
+	}
+	Probe :: struct {
+		t:                       ^testing.T,
+		sender:                  net.UDP_Socket,
+		at:                      net.Endpoint,
+		later:                   Timing_Out,
+		a_timed_out, x1_timed_out: bool,
+		held:                    bool,
+		read:                    int,
+		a_buf, x1_buf, x2_buf:   [1]byte,
+	}
+	p: Probe
+	p.t = t
+	p.sender = sender
+	p.at, _ = net.bound_endpoint(s)
+	defer end_reads(t, &p.later)
+	nbio.recv_poly(f, {p.a_buf[:]}, &p, proc(op: ^nbio.Operation, p: ^Probe) {
+		p.a_timed_out = op.recv.err == nbio.UDP_Recv_Error.Timeout
+		time_out_reads(p.t, &p.later, #config(ODIN_NBIO_QUEUE_SIZE, 2048) + 1, time.Hour)
+		p.held = loop_held_back()
+		net.send_udp(p.sender, {7}, p.at)
+	}, timeout = 20 * time.Millisecond)
+	nbio.recv_poly(s, {p.x1_buf[:]}, &p, proc(op: ^nbio.Operation, p: ^Probe) {
+		p.x1_timed_out = op.recv.err == nbio.UDP_Recv_Error.Timeout
+	}, timeout = 21 * time.Millisecond)
+	nbio.recv_poly(s, {p.x2_buf[:]}, &p, proc(op: ^nbio.Operation, p: ^Probe) {
+		p.read = op.recv.received if op.recv.err == nil else -1
+	})
+	testing.expect(t, nbio.tick(0) == nil)
+	time.sleep(50 * time.Millisecond)
+	testing.expect(t, nbio.tick(0) == nil)
+	for start := time.tick_now(); p.read == 0 && time.tick_since(start) < 5 * time.Second; {
+		wait := 10 * time.Millisecond
+		if loop_held_back() {
+			wait = 0
+		}
+		testing.expect(t, nbio.tick(wait) == nil)
+	}
+	testing.expectf(t, p.a_timed_out && p.x1_timed_out, "the read of F timed out %v, the first of S %v", p.a_timed_out, p.x1_timed_out)
+	testing.expect(t, p.held, "the read of F's callback held nothing back")
+	testing.expectf(t, p.read == 1, "the read left waiting on S read %d bytes", p.read)
+}
