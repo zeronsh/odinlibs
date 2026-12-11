@@ -152,6 +152,85 @@ timeout_ends_a_recv :: proc(t: ^testing.T) {
 	testing.expect(t, time.tick_since(start) < 2 * time.Second)
 }
 
+// Past its deadline, a receive starts nothing, though data waits for it: it ends with .Timeout, and the data is
+// still there for the next. On kqueue a receive whose data waits completes as it starts, and the deadline, which
+// ends only a wait, never ended it: a loop of them, under a peer that kept sending, went on for as long as it did.
+@(test)
+recv_past_its_deadline_starts_nothing :: proc(t: ^testing.T) {
+	Got :: struct {
+		past:      net.TCP_Recv_Error,
+		past_n:    int,
+		after_n:   int,
+		flood:     net.TCP_Recv_Error,
+		flood_for: time.Duration,
+		received:  int,
+	}
+	got, err := run(proc() -> (g: Got) {
+		listener, lerr := listen_tcp({net.IP4_Loopback, 0})
+		assert(lerr == nil)
+		defer close(listener)
+		at, _ := net.bound_endpoint(listener)
+		sender := go(proc(listener: net.TCP_Socket) {
+			client, _, err := accept_tcp(listener)
+			if err != nil {
+				return
+			}
+			defer close(client)
+			msg: [16]byte
+			if _, serr := send_tcp(client, msg[:]); serr != nil {
+				return
+			}
+			sleep(100 * time.Millisecond)
+			chunk := make([]byte, 16 * 1024)
+			defer delete(chunk)
+			for {
+				if _, serr := send_tcp(client, chunk); serr != nil {
+					return
+				}
+			}
+		}, listener)
+		defer {
+			cancel(sender)
+			await(sender)
+		}
+		socket, derr := dial_tcp(at)
+		assert(derr == nil)
+		defer close(socket)
+		sleep(30 * time.Millisecond)
+		buf: [16]byte
+		{
+			timeout(time.Millisecond)
+			_ = sleep(10 * time.Millisecond)
+			g.past_n, g.past = recv_tcp(socket, buf[:])
+		}
+		g.after_n, _ = recv_tcp(socket, buf[:])
+		sleep(150 * time.Millisecond)
+		big := make([]byte, 64 * 1024)
+		defer delete(big)
+		start := time.tick_now()
+		{
+			timeout(50 * time.Millisecond)
+			for time.tick_since(start) < 3 * time.Second {
+				n, rerr := recv_tcp(socket, big)
+				g.received += n
+				if rerr != nil || n == 0 {
+					g.flood = rerr
+					break
+				}
+			}
+		}
+		g.flood_for = time.tick_since(start)
+		return
+	})
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, got.past, net.TCP_Recv_Error.Timeout)
+	testing.expect_value(t, got.past_n, 0)
+	testing.expect_value(t, got.after_n, 16)
+	testing.expectf(t, got.received > 0, "a peer that kept sending sent nothing")
+	testing.expect_value(t, got.flood, net.TCP_Recv_Error.Timeout)
+	testing.expectf(t, got.flood_for < time.Second, "receives under a deadline of 50 ms, from a peer that kept sending, went on for %v", got.flood_for)
+}
+
 // Off a task, the same calls block the thread.
 @(test)
 io_off_a_task_blocks :: proc(t: ^testing.T) {

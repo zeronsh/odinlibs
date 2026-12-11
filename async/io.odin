@@ -12,8 +12,10 @@ import "../nbio"
 // On a task, cancellation and the task's deadline end what waits: with .Interrupted (cancelled) or .Timeout (the
 // deadline), or for files FS_Error.Cancelled and .Timeout. A call returns only once the system is done with what it
 // was given, so its buffer is the caller's again. If what it waited for came as it was cancelled, it returns that
-// instead, as if it had not been: data received is never lost to a cancellation. The next call that suspends then says
-// why. A shielded task is neither cancelled nor timed out.
+// instead, as if it had not been: data received is never lost to a cancellation. The next call then says why: once
+// the task is cancelled, or past its deadline, a call starts nothing, though it could complete at once (data waiting,
+// room to send), so that neither ends only what waits, and a loop of such calls ends too. A shielded task is neither
+// cancelled nor timed out.
 
 // A TCP socket listening on the endpoint, for `accept_tcp`.
 listen_tcp :: proc(endpoint: net.Endpoint, backlog := 1000) -> (socket: net.TCP_Socket, err: net.Network_Error) {
@@ -49,6 +51,9 @@ accept_tcp :: proc(listener: net.TCP_Socket) -> (client: net.TCP_Socket, source:
 	if !ok {
 		return {}, {}, .Insufficient_Resources
 	}
+	if why := check(); why != nil {
+		return {}, {}, .Timeout if why == .Timeout else .Interrupted
+	}
 	r, why := io_run(nbio.prep_accept(listener, io_done))
 	client, source, err = r.accept.client, r.accept.client_endpoint, r.accept.err
 	if why != nil && (err != nil || client == {}) {
@@ -62,6 +67,9 @@ dial_tcp_from_endpoint :: proc(endpoint: net.Endpoint) -> (socket: net.TCP_Socke
 	ok := io_loop()
 	if !ok {
 		return {}, net.Create_Socket_Error.Insufficient_Resources
+	}
+	if why := check(); why != nil {
+		return {}, net.Dial_Error.Timeout if why == .Timeout else net.Dial_Error.Interrupted
 	}
 	r, why := io_run(nbio.prep_dial(endpoint, io_done))
 	socket, err = r.dial.socket, r.dial.err
@@ -89,6 +97,9 @@ recv_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_R
 	if !ok {
 		return 0, .Insufficient_Resources
 	}
+	if why := check(); why != nil {
+		return 0, .Timeout if why == .Timeout else .Interrupted
+	}
 	r, why := io_run(nbio.prep_recv(socket, {buf}, io_done))
 	n = r.recv.received
 	err, _ = r.recv.err.(net.TCP_Recv_Error)
@@ -106,6 +117,9 @@ recv_udp :: proc(socket: net.UDP_Socket, buf: []byte) -> (n: int, from: net.Endp
 	ok := io_loop()
 	if !ok {
 		return 0, {}, .Insufficient_Resources
+	}
+	if why := check(); why != nil {
+		return 0, {}, .Timeout if why == .Timeout else .Interrupted
 	}
 	r, why := io_run(nbio.prep_recv(socket, {buf}, io_done))
 	n, from = r.recv.received, r.recv.source
@@ -125,6 +139,9 @@ recv :: proc {
 send_tcp :: proc(socket: net.TCP_Socket, buf: []byte) -> (n: int, err: net.TCP_Send_Error) {
 	if len(buf) == 0 {
 		return 0, nil
+	}
+	if why := check(); why != nil {
+		return 0, .Timeout if why == .Timeout else .Interrupted
 	}
 	sent := io_try_send(int(socket), buf)
 	if sent == len(buf) {
@@ -149,6 +166,9 @@ send_udp :: proc(socket: net.UDP_Socket, buf: []byte, to: net.Endpoint) -> (n: i
 	if !ok {
 		return 0, .Insufficient_Resources
 	}
+	if why := check(); why != nil {
+		return 0, .Timeout if why == .Timeout else .Interrupted
+	}
 	r, why := io_run(nbio.prep_send(socket, {buf}, io_done, to))
 	n = r.send.sent
 	err, _ = r.send.err.(net.UDP_Send_Error)
@@ -168,6 +188,9 @@ poll :: proc(socket: nbio.Any_Socket, event: nbio.Poll_Event) -> nbio.Poll_Resul
 	ok := io_loop()
 	if !ok {
 		return .Error
+	}
+	if why := check(); why != nil {
+		return .Timeout if why == .Timeout else .Error
 	}
 	r, why := io_run(nbio.prep_poll(socket, event, io_done))
 	if why != nil && r.poll.result != .Ready {
@@ -192,6 +215,9 @@ open :: proc(path: string, mode: nbio.File_Flags = {.Read}, perm: nbio.Permissio
 	if !ok {
 		return NO_HANDLE, .Allocation_Failed
 	}
+	if why := check(); why != nil {
+		return NO_HANDLE, fs_interrupted(why)
+	}
 	r, why := io_run(nbio.prep_open(path, io_done, mode, perm, dir))
 	handle, err = r.open.handle, r.open.err
 	if why != nil && err != nil {
@@ -208,6 +234,9 @@ read :: proc(handle: nbio.Handle, offset: int, buf: []byte, all := false) -> (n:
 	ok := io_loop()
 	if !ok {
 		return 0, .Allocation_Failed
+	}
+	if why := check(); why != nil {
+		return 0, fs_interrupted(why)
 	}
 	r, why := io_run(nbio.prep_read(handle, offset, buf, io_done, all))
 	n, err = r.read.read, r.read.err
@@ -226,6 +255,9 @@ write :: proc(handle: nbio.Handle, offset: int, buf: []byte) -> (n: int, err: nb
 	if !ok {
 		return 0, .Allocation_Failed
 	}
+	if why := check(); why != nil {
+		return 0, fs_interrupted(why)
+	}
 	r, why := io_run(nbio.prep_write(handle, offset, buf, io_done))
 	n, err = r.write.written, r.write.err
 	if why != nil && n < len(buf) {
@@ -239,6 +271,9 @@ stat :: proc(handle: nbio.Handle) -> (type: nbio.File_Type, size: i64, err: nbio
 	ok := io_loop()
 	if !ok {
 		return .Undetermined, 0, .Allocation_Failed
+	}
+	if why := check(); why != nil {
+		return .Undetermined, 0, fs_interrupted(why)
 	}
 	r, why := io_run(nbio.prep_stat(handle, io_done))
 	type, size, err = r.stat.type, r.stat.size, r.stat.err
@@ -254,6 +289,9 @@ sendfile :: proc(socket: net.TCP_Socket, file: nbio.Handle, offset := 0, nbytes 
 	ok := io_loop()
 	if !ok {
 		return 0, nbio.FS_Error.Allocation_Failed
+	}
+	if why := check(); why != nil {
+		return 0, net.TCP_Send_Error.Timeout if why == .Timeout else net.TCP_Send_Error.Interrupted
 	}
 	r, why := io_run(nbio.prep_sendfile(socket, file, io_done, offset, nbytes))
 	sent, err = r.sendfile.sent, r.sendfile.err

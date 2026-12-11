@@ -244,8 +244,10 @@ cancels the operation it waits on; the task wakes only at that callback. With an
 costs one more completion, never a use after free.
 
 **Nothing is lost to a cancellation.** If the operation completed as it was cancelled (data received, a connection
-accepted or dialled, a file opened), the call returns that, as if it had not been cancelled: the next call that
-suspends says why. Otherwise it returns the call's own error for it: `.Interrupted` (core:net's word for a
+accepted or dialled, a file opened), the call returns that, as if it had not been cancelled: the next call says
+why. Once a task is cancelled, or past its deadline, an I/O call starts nothing, though it could complete at once:
+on kqueue a receive whose data waits completes as it starts, so a deadline that ended only waits never ended a loop
+of receives from a peer that kept sending. Channels differ: a send or receive that can go ahead at once still does. Otherwise it returns the call's own error for it: `.Interrupted` (core:net's word for a
 cancellation) or `.Timeout` for sockets, `FS_Error.Cancelled` or `.Timeout` for files. A shielded task is
 neither. `close` is never interrupted.
 
