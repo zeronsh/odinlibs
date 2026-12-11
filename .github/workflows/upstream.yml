@@ -27,16 +27,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - id: odin
-        run: |
-          release=$(sed -n '/^\[toolchain\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' odin.toml)
-          [ -n "$release" ] || { echo "no [toolchain] version in odin.toml"; exit 1; }
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-      - uses: laytan/setup-odin@v2
-        with:
-          release: ${{ steps.odin.outputs.release }}
-        env:
-          GIT_LFS_SKIP_SMUDGE: "1"
+      - uses: ./.github/actions/opm
       - name: repros
         run: |
           latest=$(tests/upstream/nightly.sh ~/odin-nightly)

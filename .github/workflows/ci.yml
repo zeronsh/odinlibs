@@ -37,21 +37,15 @@ jobs:
           done
 
   windows:
-    # opm's installer is for Linux and macOS; the packages tested here need nothing but the compiler (which ships
-    # libcurl for Windows).
+    # The packages tested here need nothing but the compiler (which ships libcurl for Windows): the one odin.toml pins,
+    # installed by opm (.github/actions/opm).
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - id: odin
-        run: echo "release=$(sed -n '/^\[toolchain\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' odin.toml)" >> "$GITHUB_OUTPUT"
-      - uses: laytan/setup-odin@v2
-        with:
-          release: ${{ steps.odin.outputs.release }}
-        env:
-          GIT_LFS_SKIP_SMUDGE: "1"
+      - uses: ./.github/actions/opm
       - name: Unit tests
         run: |
           for package in bare async http websocket nbio nbio/tests; do
