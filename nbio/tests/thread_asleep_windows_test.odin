@@ -2,6 +2,7 @@
 package nbio_tests
 
 import win "core:sys/windows"
+import "core:time"
 
 @(default_calling_convention = "system", private = "file")
 foreign ntdll {
@@ -87,4 +88,17 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 		at += next
 	}
 	return
+}
+
+// How long the thread has been ready to run and not run: Windows does not say.
+@(private)
+waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
+	return
+}
+
+// What a thread that looks at another (Looks) does first: is run above the rest of the machine's work, so that its
+// looks come when it means them to, on a machine with more to run than cores.
+@(private)
+look_first :: proc() {
+	win.SetThreadPriority(win.GetCurrentThread(), win.THREAD_PRIORITY_HIGHEST)
 }

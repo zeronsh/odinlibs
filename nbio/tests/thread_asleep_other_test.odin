@@ -3,6 +3,8 @@
 #+build !windows
 package nbio_tests
 
+import "core:time"
+
 // Whether thread_asleep asks the system, here: not.
 @(private)
 THREAD_ASLEEP_ASKS :: false
@@ -22,3 +24,12 @@ this_thread :: proc() -> Thread_Of {
 thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 	return
 }
+
+// How long the thread has been ready to run and not run: nothing here says.
+@(private)
+waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
+	return
+}
+
+@(private)
+look_first :: proc() {}
