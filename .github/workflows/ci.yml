@@ -32,8 +32,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # Through tests/outlived.py: a binary still running 30 s after its tests finished is looked at, and ended.
           for package in bare async http websocket nbio nbio/tests; do
-            opm test "$package" -vet-unused
+            python3 tests/outlived.py opm test "$package" -vet-unused
           done
 
   windows:
@@ -49,7 +50,7 @@ jobs:
       - name: Unit tests
         run: |
           for package in bare async http websocket nbio nbio/tests; do
-            odin test "$package" -vet-unused
+            python tests/outlived.py odin test "$package" -vet-unused
           done
       # That a loop woken from another thread where every core is busy runs at once, as one woken by an event does, and
       # not once a quantum ends, as one woken by an APC, upstream's way, does (nbio/PATCHES.md, "A wake from another
