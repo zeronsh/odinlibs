@@ -1,6 +1,6 @@
 [package]
 name = "odinlibs"
-version = "0.2.7"
+version = "0.2.8"
 module = "github.com/zeronsh/odinlibs"
 
 [dependencies]
