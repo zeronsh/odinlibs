@@ -1,12 +1,15 @@
 #+build darwin
 package nbio_tests
 
+import "core:time"
+
 foreign import system "system:System"
 
 @(private = "file", default_calling_convention = "c")
 foreign system {
 	mach_thread_self :: proc() -> u32 ---
 	thread_info :: proc(thread: u32, flavor: u32, info: [^]i32, count: ^u32) -> i32 ---
+	pthread_set_qos_class_self_np :: proc(qos: u32, relative_priority: i32) -> i32 ---
 }
 
 // Whether thread_asleep asks the system, here.
@@ -38,4 +41,18 @@ thread_asleep :: proc(t: Thread_Of) -> (asleep, said: bool) {
 		return
 	}
 	return info[6] == 3 || info[6] == 4, true
+}
+
+// How long the thread has been ready to run and not run: macOS does not say.
+@(private)
+waited_for_a_core :: proc(t: Thread_Of) -> (waited: time.Duration, said: bool) {
+	return
+}
+
+// What a thread that looks at another (Looks) does first: asks to be run before the rest of the machine's work
+// (QOS_CLASS_USER_INTERACTIVE), so that its looks come when it means them to, on a machine with more to run than cores.
+@(private)
+look_first :: proc() {
+	QOS_CLASS_USER_INTERACTIVE :: 0x21
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 }
