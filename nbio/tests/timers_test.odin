@@ -657,6 +657,11 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
+	// Raised, as the thousands test's are, from before the reads are made: made at the others' priority where every core
+	// was busy (WING-PC), the reads, of 10 ms, were made over some 25 ms, and all were due before the loop's first tick,
+	// which then waited for none of them.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
@@ -705,9 +710,6 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 		watch_begin(&watch)
 	}
 	defer watch_destroy(&watch)
-	// Raised, as the thousands test's are.
-	raised := raise_for_timing()
-	defer raised_restore(raised)
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 256, context.temp_allocator)
 	counted := true
