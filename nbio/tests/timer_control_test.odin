@@ -46,6 +46,12 @@ Control_Saw :: struct {
 	median, worst, queued: time.Duration,
 }
 
+// The priority a thread that is to run raised (raise_for_timing) is begun at, so that it is raised before it first runs:
+// raised only once it ran, a looker never ran at all in the 50 ms of the thousands test, with twice as many threads busy
+// as cores (WING-PC), and the control first ran 200 ms on. As raise_for_timing does, on Windows only.
+@(private)
+BEGUN_RAISED :: thread.Thread_Priority.High when ODIN_OS == .Windows else thread.Thread_Priority.Normal
+
 @(private)
 control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised := false) -> ^Control {
 	c := new(Control)
@@ -68,7 +74,7 @@ control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised :
 				break
 			}
 		}
-	})
+	}, priority = BEGUN_RAISED if raised else .Normal)
 	return c
 }
 

@@ -51,7 +51,8 @@ Seen_Late :: struct {
 // spinning past its timers is still charged, and one kept from a core is not: on macOS as the system counts it over the
 // ticks of the span (`ran`); on Windows, which counts it in 15.6 ms ticks, too coarse to use, as the looks sampled it,
 // the share of them that found the thread on a core (Running), not only ready to run. Charged in full where the system
-// says nothing of the thread, and on Windows none where it was not looked at, the looker, above it, kept from running.
+// says nothing of the thread; and on Windows, where it was not looked at, all but what the watcher, above the loop's
+// thread, was itself kept from running of it (held_within).
 @(private = "file")
 loop_late :: proc(w: ^Watch, chance, fired: time.Time, from_chance, ran: time.Duration, seen_late: ^Seen_Late) -> time.Duration {
 	seen := seen_within(w, chance, fired)
@@ -67,7 +68,7 @@ loop_late :: proc(w: ^Watch, chance, fired: time.Time, from_chance, ran: time.Du
 	seen_late.unlooked += int(counts && seen.looks == 0)
 	when THREAD_RUNNING_SAYS {
 		if seen.looks == 0 {
-			return 0
+			return max(from_chance - held_within(w, chance, fired), 0)
 		}
 		seen_late.running += int(counts && seen.running > 0)
 		return from_chance * time.Duration(seen.running) / time.Duration(seen.looks)
