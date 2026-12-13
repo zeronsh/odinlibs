@@ -321,14 +321,23 @@ loop_takes_a_wake_the_system_says_as_it_ties_the_packet :: proc(t: ^testing.T) {
 	if nbio.wakes_by_apc() || l.wake == nil {
 		return // woken by APCs, as on a system that cannot tie a packet to an event: no packet to tie
 	}
-	wake_soon :: proc(l: ^nbio.Event_Loop) -> ^thread.Thread {
-		return thread.create_and_start_with_poly_data(l, proc(l: ^nbio.Event_Loop) {
+	// A wake sent 50 ms on, and when it was sent: the thread sending it, at the machine's other work's priority, may wait
+	// for a core long past that where every core is busy (1.3 to 1.8 s on WING-PC with twice as many threads busy as
+	// cores), and the tick is held to when the wake came, not to when it was meant to.
+	Poke :: struct {
+		l:    ^nbio.Event_Loop,
+		sent: time.Tick,
+	}
+	wake_soon :: proc(p: ^Poke) -> ^thread.Thread {
+		return thread.create_and_start_with_poly_data(p, proc(p: ^Poke) {
 			time.sleep(50 * time.Millisecond)
-			nbio.wake_up(l)
+			sync.atomic_store(&p.sent._nsec, time.tick_now()._nsec)
+			nbio.wake_up(p.l)
 		})
 	}
 	// The packet tied as a tick waits, and taken off the port by a wake that put it there: as a loop has it after any.
-	poke := wake_soon(l)
+	p := Poke{l = l}
+	poke := wake_soon(&p)
 	testing.expect(t, nbio.tick(2 * time.Second) == nil)
 	thread.join(poke)
 	thread.destroy(poke)
@@ -346,13 +355,16 @@ loop_takes_a_wake_the_system_says_as_it_ties_the_packet :: proc(t: ^testing.T) {
 	took = time.tick_since(start)
 	testing.expectf(t, took >= 95 * time.Millisecond, "the next tick of 100 ms took %v", took)
 
-	poke = wake_soon(l)
+	p = Poke{l = l}
+	poke = wake_soon(&p)
 	start = time.tick_now()
 	testing.expect(t, nbio.tick(2 * time.Second) == nil)
-	took = time.tick_since(start)
+	ended := time.tick_now()
+	took = time.tick_diff(start, ended)
 	thread.join(poke)
 	thread.destroy(poke)
-	testing.expectf(t, took >= 40 * time.Millisecond && took < time.Second, "a tick of 2 s, woken from another thread 50 ms on, took %v", took)
+	after_wake := time.tick_diff(p.sent, ended)
+	testing.expectf(t, took >= 40 * time.Millisecond && after_wake < 950 * time.Millisecond, "a tick of 2 s, woken from another thread 50 ms on, took %v, %v of it after the wake was sent", took, after_wake)
 	testing.expect(t, !nbio.wakes_by_apc(), "the loop could no longer tie the wake's packet, and is woken by APCs")
 }
 
