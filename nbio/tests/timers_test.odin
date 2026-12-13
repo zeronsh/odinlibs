@@ -657,9 +657,7 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	// Raised, as the thousands test's are, from before the reads are made: made at the others' priority where every core
-	// was busy (WING-PC), the reads, of 10 ms, were made over some 25 ms, and all were due before the loop's first tick,
-	// which then waited for none of them.
+	// Raised, as the thousands test's are, from before the reads are made.
 	raised := raise_for_timing()
 	defer raised_restore(raised)
 	heard: testlog.Quiet
@@ -683,6 +681,15 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	near: [100]Near
 	buf: [1]byte
 	left := len(near)
+	// Watched, and the control begun, before the reads are made, as the thousands test's are: begun after, on a machine
+	// with twice as many threads busy as cores (WING-PC), the loop first ticked 54 to 81 ms after the reads were made,
+	// all due by then.
+	watch: Watch
+	when ODIN_OS != .Linux {
+		watch_begin(&watch)
+	}
+	defer watch_destroy(&watch)
+	control := control_start(raised = true)
 	was := loop_holding()
 	making := time.now()
 	for &n in near {
@@ -705,15 +712,9 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 		waited_by, waited_end: time.Duration,
 		ran_by, ran_end:       time.Duration,
 	}
-	watch: Watch
-	when ODIN_OS != .Linux {
-		watch_begin(&watch)
-	}
-	defer watch_destroy(&watch)
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 256, context.temp_allocator)
 	counted := true
-	control := control_start(raised = true)
 	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
 		before, said := waited_for_a_core(loop)
 		ran_by := thread_cpu()
