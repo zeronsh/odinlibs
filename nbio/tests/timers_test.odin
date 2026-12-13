@@ -654,12 +654,24 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 // (On Windows there is no such room, and the near reads are given the system as they are made.)
 @(test)
 loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
+	// Raised, watched, and the control begun, as the thousands test's are, and before the loop is: a read's timeout
+	// counts from the loop's time as of its last tick (nbio.now), and this loop has not ticked since it was acquired.
+	// Begun after it, on a machine with twice as many threads busy as cores (WING-PC), the watch and the control took
+	// 50 ms to first run, and the reads of 10 ms timed out 0.3 ms after they were made.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
+	watch: Watch
+	when ODIN_OS != .Linux {
+		watch_begin(&watch)
+	}
+	defer watch_destroy(&watch)
+	control := control_start(raised = true)
+	defer if control != nil {
+		control_stop(control)
+	}
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
-	// Raised, as the thousands test's are, from before the reads are made.
-	raised := raise_for_timing()
-	defer raised_restore(raised)
 	heard: testlog.Quiet
 	defer testlog.destroy(&heard)
 	context.logger = testlog.quiet(t, &heard, .Code_Under_Test, keep = true)
@@ -681,15 +693,6 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	near: [100]Near
 	buf: [1]byte
 	left := len(near)
-	// Watched, and the control begun, before the reads are made, as the thousands test's are: begun after, on a machine
-	// with twice as many threads busy as cores (WING-PC), the loop first ticked 54 to 81 ms after the reads were made,
-	// all due by then.
-	watch: Watch
-	when ODIN_OS != .Linux {
-		watch_begin(&watch)
-	}
-	defer watch_destroy(&watch)
-	control := control_start(raised = true)
 	was := loop_holding()
 	making := time.now()
 	for &n in near {
@@ -760,6 +763,7 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 		}
 	}
 	saw := control_stop(control)
+	control = nil
 	before_ticks := time.diff(making, ticks[0].began) if len(ticks) > 0 else 0
 	at_median := median(late[:]) if len(late) > 0 else time.Duration(max(i64))
 	unexplained_median := median(unexplained[:]) if len(unexplained) > 0 else time.Duration(max(i64))
