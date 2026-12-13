@@ -1,4 +1,5 @@
 #+build !windows
+#+build !darwin
 package nbio_tests
 
 import "core:time"

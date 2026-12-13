@@ -36,6 +36,47 @@ median :: proc(late: []time.Duration) -> time.Duration {
 	return sorted[len(sorted) / 2]
 }
 
+// Of the late timeouts of a span the loop was watched over (Watch), where the system does not say how long the loop's
+// thread waited for a core: how many of those late by LATE_BY_MEDIAN or more were found asleep, found only awake (and
+// of those, on a core), or not looked at, to say.
+@(private = "file")
+Seen_Late :: struct {
+	asleep, awake, unlooked: int,
+	running:                 int, // of those found awake, found on a core at some look (THREAD_RUNNING_SAYS)
+}
+
+// How much of a timeout's lateness from its first chance to fire, `from_chance`, from `chance` to `fired`, is the
+// loop's own where the system does not say its waits for a core: all of it if its thread was found asleep in that span,
+// as a wait that overslept. If it was found only awake, the loop's time on a core over that span, so that a loop
+// spinning past its timers is still charged, and one kept from a core is not: on macOS as the system counts it over the
+// ticks of the span (`ran`); on Windows, which counts it in 15.6 ms ticks, too coarse to use, as the looks sampled it,
+// the share of them that found the thread on a core (Running), not only ready to run. Charged in full where the system
+// says nothing of the thread; and on Windows, where it was not looked at, all but what the watcher, above the loop's
+// thread, was itself kept from running of it (held_within).
+@(private = "file")
+loop_late :: proc(w: ^Watch, chance, fired: time.Time, from_chance, ran: time.Duration, seen_late: ^Seen_Late) -> time.Duration {
+	seen := seen_within(w, chance, fired)
+	counts := from_chance >= LATE_BY_MEDIAN
+	if seen.asleep > 0 {
+		seen_late.asleep += int(counts)
+		return from_chance
+	}
+	when !THREAD_ASLEEP_ASKS {
+		return from_chance
+	}
+	seen_late.awake += int(counts && seen.looks > 0)
+	seen_late.unlooked += int(counts && seen.looks == 0)
+	when THREAD_RUNNING_SAYS {
+		if seen.looks == 0 {
+			return max(from_chance - held_within(w, chance, fired), 0)
+		}
+		seen_late.running += int(counts && seen.running > 0)
+		return from_chance * time.Duration(seen.running) / time.Duration(seen.looks)
+	} else {
+		return min(from_chance, ran)
+	}
+}
+
 // Thousands of timeouts at once, of times from none to 40 ms: each fires once, none before
 // its time, and the median of how late they fire is within LATE_BY_MEDIAN.
 @(test)
@@ -70,14 +111,29 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	// core), can fire only at the next: its first chance is that tick's start. Counted from its due time, it was charged
 	// with the test's own time; on Linux runners a read of /proc blocked the loop's thread 6 ms, and a median 7 ms late
 	// (zeronsh/zeron-state-protocol#323) was that, not the loop's. A tick that wakes late is still counted in full.
+	// Where the system does not say them (macOS, Windows), the loop's thread is watched instead (see loop_late), and its
+	// time on a core is kept each tick: a median 16.9 ms late on macos-latest, as the control woke 8 ms late, was all
+	// charged to the loop, whether it overslept or was kept from a core (zeronsh/zeron-state-protocol#331).
 	Tick :: struct {
 		began, ended:          time.Time,
 		waited_by, waited_end: time.Duration,
+		ran_by, ran_end:       time.Duration,
 	}
+	watch: Watch
+	when ODIN_OS != .Linux {
+		watch_begin(&watch)
+	}
+	defer watch_destroy(&watch)
+	// The loop's thread, and the control's, run above the machine's other work (raise_for_timing, on Windows), as
+	// timers_windows_test.odin's do: on a machine with twice as many threads busy as cores (WING-PC), the control, at
+	// the others' priority, waited for a core so long that a loop oversleeping 20 ms passed. A loop raised that sleeps
+	// past its time is found asleep all the same.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 8192, context.temp_allocator)
 	counted := true
-	control := control_start()
+	control := control_start(raised = true)
 	start := time.tick_now()
 	making := time.now()
 	for i in 0 ..< N {
@@ -91,13 +147,16 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	for len(s.order) < N && time.tick_since(start) < 5 * time.Second {
 		before, said := waited_for_a_core(loop)
+		ran_by := thread_cpu()
 		began := time.now()
 		testing.expect(t, nbio.tick() == nil)
 		ended := time.now()
+		ran_end := thread_cpu()
 		after, said_after := waited_for_a_core(loop)
 		counted &&= said && said_after
-		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0})
+		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0, ran_by, ran_end})
 	}
+	watch_end(&watch)
 	// The test's own time out of the loop's ticks, to say.
 	own, longest := time.Duration(0), time.Duration(0)
 	if len(ticks) > 0 {
@@ -111,6 +170,7 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 	}
 	late := make([]time.Duration, N, context.temp_allocator)
 	unexplained := make([]time.Duration, N, context.temp_allocator)
+	seen_late: Seen_Late
 	early := 0
 	for &timer, i in s.timers {
 		testing.expectf(t, timer.times == 1, "timeout %d fired %d times", i, timer.times)
@@ -129,12 +189,17 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 			fired_in += 1
 		}
 		chance := time.Time{max(timer.due._nsec, ticks[next].began._nsec)}
-		waited := ticks[fired_in].waited_end - ticks[next].waited_by
-		unexplained[i] = max(time.diff(chance, timer.fired) - waited, 0)
+		from_chance := max(time.diff(chance, timer.fired), 0)
+		if counted {
+			waited := ticks[fired_in].waited_end - ticks[next].waited_by
+			unexplained[i] = max(from_chance - waited, 0)
+		} else {
+			unexplained[i] = loop_late(&watch, chance, timer.fired, from_chance, ticks[fired_in].ran_end - ticks[next].ran_by, &seen_late)
+		}
 	}
 	testing.expectf(t, early == 0, "%d of %d timeouts fired before their time", early, N)
 	saw := control_stop(control)
-	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest)
+	testing.expectf(t, median(unexplained) < saw.median + LATE_BY_MEDIAN, "timeouts fired %v late, at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and out of its ticks, in the test's own work, %v in all, %v at most; of those %v or more late from the loop's next tick on, %d with its thread found asleep in it, %d found only awake (%d of them on a core), %d not looked at (%d looks, %d unsaid, the slowest %v)", median(late), median(unexplained), saw.median, saw.worst, saw.queued, own, longest, LATE_BY_MEDIAN, seen_late.asleep, seen_late.awake, seen_late.running, seen_late.unlooked, len(watch.looks), watch.unsaid, watch.slowest)
 	said := testlog.kept(&heard)
 	testing.expectf(t, strings.count(said, "the ring is full") == 0, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
@@ -589,6 +654,21 @@ loop_times_a_timeout_asked_for_from_another_thread_from_then :: proc(t: ^testing
 // (On Windows there is no such room, and the near reads are given the system as they are made.)
 @(test)
 loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
+	// Raised, watched, and the control begun, as the thousands test's are, and before the loop is: a read's timeout
+	// counts from the loop's time as of its last tick (nbio.now), and this loop has not ticked since it was acquired.
+	// Begun after it, on a machine with twice as many threads busy as cores (WING-PC), the watch and the control took
+	// 50 ms to first run, and the reads of 10 ms timed out 0.3 ms after they were made.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
+	watch: Watch
+	when ODIN_OS != .Linux {
+		watch_begin(&watch)
+	}
+	defer watch_destroy(&watch)
+	control := control_start(raised = true)
+	defer if control != nil {
+		control_stop(control)
+	}
 	testing.expect(t, nbio.acquire_thread_event_loop() == nil)
 	defer nbio.release_thread_event_loop()
 	defer settle(t)
@@ -629,26 +709,31 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 	// first tick to end after it was due, less the loop's waits for a core over the ticks from then to the one that
 	// ended it. One held back past a tick that waited, as upstream held them, is counted from that tick's start, and in
 	// full. The test's own time between ticks, and before the first, is the test's.
+	// Where the system does not say them, the loop's thread is watched instead (see loop_late).
 	Tick :: struct {
 		began, ended:          time.Time,
 		waited_by, waited_end: time.Duration,
+		ran_by, ran_end:       time.Duration,
 	}
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 256, context.temp_allocator)
 	counted := true
-	control := control_start()
 	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
 		before, said := waited_for_a_core(loop)
+		ran_by := thread_cpu()
 		began := time.now()
 		testing.expect(t, nbio.tick(100 * time.Millisecond) == nil)
 		ended := time.now()
+		ran_end := thread_cpu()
 		after, said_after := waited_for_a_core(loop)
 		counted &&= said && said_after
-		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0})
+		append(&ticks, Tick{began, ended, before if counted else 0, after if counted else 0, ran_by, ran_end})
 	}
+	watch_end(&watch)
 	said := testlog.kept(&heard)
 	late := make([dynamic]time.Duration, 0, len(near), context.temp_allocator)
 	unexplained := make([dynamic]time.Duration, 0, len(near), context.temp_allocator)
+	seen_late: Seen_Late
 	timed_out := 0
 	for n in near {
 		if n.read != nil {
@@ -669,16 +754,22 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 			ended_in += 1
 		}
 		chance := time.Time{max(n.due._nsec, ticks[next].began._nsec)}
-		waited := ticks[ended_in].waited_end - ticks[next].waited_by
-		append(&unexplained, max(time.diff(chance, n.ended) - waited, 0))
+		from_chance := max(time.diff(chance, n.ended), 0)
+		if counted {
+			waited := ticks[ended_in].waited_end - ticks[next].waited_by
+			append(&unexplained, max(from_chance - waited, 0))
+		} else {
+			append(&unexplained, loop_late(&watch, chance, n.ended, from_chance, ticks[ended_in].ran_end - ticks[next].ran_by, &seen_late))
+		}
 	}
 	saw := control_stop(control)
+	control = nil
 	before_ticks := time.diff(making, ticks[0].began) if len(ticks) > 0 else 0
 	at_median := median(late[:]) if len(late) > 0 else time.Duration(max(i64))
 	unexplained_median := median(unexplained[:]) if len(unexplained) > 0 else time.Duration(max(i64))
 	testing.expectf(t, !LOOP_HOLDS_BACK || held >= len(near), "of %d reads made with the loop's room full, %d were held back", len(near), held)
 	testing.expectf(t, left == 0 && timed_out == len(near), "of %d reads of 10 ms, made with the loop's room full, %d never ended, %d timed out", len(near), left, timed_out)
-	testing.expectf(t, unexplained_median < saw.median + LATE_BY_MEDIAN, "%d reads of 10 ms, made behind %d that filled the loop's room, timed out %v late at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and the test took %v from making the reads to the loop's first tick", len(near), full.made, at_median, unexplained_median, saw.median, saw.worst, saw.queued, before_ticks)
+	testing.expectf(t, unexplained_median < saw.median + LATE_BY_MEDIAN, "%d reads of 10 ms, made behind %d that filled the loop's room, timed out %v late at the median, %v of it from the loop's next tick on and not waiting for a core, where a thread sleeping meanwhile woke %v late (%v at worst); the loop was put off for others %v in all, and the test took %v from making the reads to the loop's first tick; of those %v or more late from the loop's next tick on, %d with its thread found asleep in it, %d found only awake (%d of them on a core), %d not looked at (%d looks, %d unsaid, the slowest %v)", len(near), full.made, at_median, unexplained_median, saw.median, saw.worst, saw.queued, before_ticks, LATE_BY_MEDIAN, seen_late.asleep, seen_late.awake, seen_late.running, seen_late.unlooked, len(watch.looks), watch.unsaid, watch.slowest)
 	testing.expectf(t, strings.count(said, "the ring is full") <= 1, "the loop said the ring was full %d times", strings.count(said, "the ring is full"))
 }
 
@@ -1264,8 +1355,17 @@ thread_asleep_says_whether_a_thread_waits :: proc(t: ^testing.T) {
 			break
 		}
 	}
+	// And, where the system tells running from ready to run, on a core at some look of a second of them, however busy
+	// the machine.
+	running := false
+	when THREAD_RUNNING_SAYS {
+		for start := time.tick_now(); !running && time.tick_since(start) < time.Second; {
+			_, running, _ = thread_state(o.thread)
+		}
+	}
 	sync.atomic_store(&o.done, true)
 	thread.join(other)
 	thread.destroy(other)
 	testing.expectf(t, said && !asleep, "a thread spinning: said %v, asleep %v", said, asleep)
+	testing.expectf(t, running || !THREAD_RUNNING_SAYS, "a thread spinning was never found on a core, in a second of looks")
 }
