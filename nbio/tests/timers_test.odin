@@ -123,10 +123,16 @@ loop_fires_thousands_of_timeouts_on_time :: proc(t: ^testing.T) {
 		watch_begin(&watch)
 	}
 	defer watch_destroy(&watch)
+	// The loop's thread, and the control's, run above the machine's other work (raise_for_timing, on Windows), as
+	// timers_windows_test.odin's do: on a machine with twice as many threads busy as cores (WING-PC), the control, at
+	// the others' priority, waited for a core so long that a loop oversleeping 20 ms passed. A loop raised that sleeps
+	// past its time is found asleep all the same.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 8192, context.temp_allocator)
 	counted := true
-	control := control_start()
+	control := control_start(raised = true)
 	start := time.tick_now()
 	making := time.now()
 	for i in 0 ..< N {
@@ -698,10 +704,13 @@ loop_holds_no_timeout_for_want_of_room_in_the_ring :: proc(t: ^testing.T) {
 		watch_begin(&watch)
 	}
 	defer watch_destroy(&watch)
+	// Raised, as the thousands test's are.
+	raised := raise_for_timing()
+	defer raised_restore(raised)
 	loop := this_thread()
 	ticks := make([dynamic]Tick, 0, 256, context.temp_allocator)
 	counted := true
-	control := control_start()
+	control := control_start(raised = true)
 	for start := time.tick_now(); left > 0 && time.tick_since(start) < 2 * time.Second; {
 		before, said := waited_for_a_core(loop)
 		ran_by := thread_cpu()
