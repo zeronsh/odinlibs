@@ -35,7 +35,7 @@ Control :: struct {
 	sleep:  Control_Sleep,
 	th:     ^thread.Thread,
 	queued: time.Duration, // of the thread that started it, when it did
-	begun:  time.Tick,
+	begun:  sync.Sema, // posted as its thread first runs
 	raised: bool, // run as the thread that started it is, by raise_for_timing
 }
 
@@ -59,15 +59,18 @@ control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised :
 	c.sleep.like_loop = like_loop
 	c.raised = raised
 	c.queued = queued_for_cores()
-	c.begun = time.tick_now()
 	c.th = thread.create_and_start_with_poly_data(c, proc(c: ^Control) {
 		control_sleep_init(&c.sleep)
 		defer control_sleep_destroy(&c.sleep)
 		if c.raised {
 			raise_for_timing()
 		}
-		// The first from when it was started: a thread first run late, as the machine was busy, woke that late.
-		for start := c.begun; ; start = time.tick_now() {
+		sync.sema_post(&c.begun)
+		// The first from when it first ran, not from when it was started: a thread is first run late where the machine
+		// is busy, raised or not, some 70 ms on WING-PC with twice as many threads busy as cores, which says nothing of
+		// how late a sleeper wakes. Counted from when it was started, that was the control's one sample in a test as
+		// short as the ring test's, and its median.
+		for start := time.tick_now(); ; start = time.tick_now() {
 			control_sleep(&c.sleep, c.step)
 			append(&c.late, time.tick_since(start) - c.step)
 			if sync.atomic_load(&c.stop) {
@@ -75,6 +78,8 @@ control_start :: proc(step := 2 * time.Millisecond, like_loop := false, raised :
 			}
 		}
 	}, priority = BEGUN_RAISED if raised else .Normal)
+	// Returned once it runs, or 5 s on, so that it sleeps beside all of what the test times.
+	sync.sema_wait_with_timeout(&c.begun, 5 * time.Second)
 	return c
 }
 
